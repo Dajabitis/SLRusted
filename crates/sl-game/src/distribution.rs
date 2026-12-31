@@ -51,8 +51,8 @@ pub fn door_names(
     owners: &HashMap<(usize, String), u32>,
 ) -> HashMap<u32, String> {
     let mut names = HashMap::new();
-    for (i, room) in facility.rooms.iter().enumerate() {
-        for (tag_path, name) in data.room(&room.room).door_tags(room.position) {
+    for i in 0..facility.rooms.len() {
+        for (tag_path, name) in facility.room_door_tags(data, i) {
             // The nametag sits on the door's identity or below it.
             let door = owners
                 .iter()

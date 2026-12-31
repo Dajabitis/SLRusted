@@ -5627,3 +5627,91 @@ fn health_can_be_set_past_the_maximum() {
     f.console(&format!("/hp {id} 0"));
     assert_eq!(f.session.health(1).unwrap().health, max);
 }
+
+#[test]
+fn pb2_doortp_checkpoint_a_and_b_reach_distinct_generated_doors() {
+    const A: &str = "CHECKPOINT_EZ_HCZ_A";
+    const B: &str = "CHECKPOINT_EZ_HCZ_B";
+    let root = scp_fixtures::root();
+    let mapgen_file = root.join("world/mapgen.json");
+    if !mapgen_file.exists() {
+        strict_fixture_missing!();
+        return;
+    }
+    let data = MapGenData::load(mapgen_file).unwrap();
+    let generator = MapGenerator::new(&data).unwrap();
+    // 424242 and 20261230 had two raw B tags; 12345 already assigned A/B correctly.
+    for seed in [424242, 20261230, 12345] {
+        let Some(mut f) = fixture() else {
+            strict_fixture_missing!();
+            return;
+        };
+        let templates =
+            sl_proto::Templates::load(&f.schema, &root.join("world/identities.json")).unwrap();
+        let facility = generator.generate(seed);
+        let (map, missing) = sl_game::map::pb2_map_objects(&facility, &templates);
+        assert!(missing.is_empty(), "seed={seed}: {missing:?}");
+        let mut owners = HashMap::new();
+        let mut anchors = Vec::new();
+        for object in map {
+            let id = f.world.spawn(&mut f.server, object.object, None, 1.0);
+            owners.insert((object.instance, object.path), id);
+            if object.template.net_id_waypoint {
+                anchors.push((id, object.world_position));
+            }
+            f.doors.add(
+                id,
+                &object.template,
+                object.world_position,
+                object.world_rotation,
+            );
+            f.doors.set_room(id, object.instance);
+        }
+        f.session.waypoints = Waypoints::from_net_ids(anchors);
+        f.doors
+            .set_names(sl_game::distribution::door_names(&data, &facility, &owners));
+        let doors = f.doors.ra_doors(&f.world);
+        let named = [A, B].map(|name| {
+            let mut matching = doors
+                .iter()
+                .filter(|door| door.main && door.name.as_deref() == Some(name));
+            let door = matching
+                .next()
+                .unwrap_or_else(|| panic!("seed={seed} missing {name}"));
+            assert!(matching.next().is_none(), "seed={seed} duplicate {name}");
+            door
+        });
+        assert_ne!(named[0].net_id, named[1].net_id);
+        assert!((named[0].position[2] - named[1].position[2]).abs() > 30.0);
+        // Execute the exact RemoteAdmin command produced by RaDoorButton.Value,
+        // and ensure the authoritative and encoded positions both follow the selected door.
+        let player_id = f.players.get(1).unwrap().player_id;
+        for (index, (name, door)) in [A, B, A]
+            .into_iter()
+            .zip([named[0], named[1], named[0]])
+            .enumerate()
+        {
+            let response = f
+                .run(
+                    &Sender::Player(1),
+                    &format!("doortp {player_id} {name}."),
+                    2.0 + index as f64,
+                )
+                .unwrap();
+            assert!(
+                response.contains("affected 1 player"),
+                "seed={seed}, {name}: {response}"
+            );
+            let [x, y, z] = door.position;
+            let expected = [x, y + 1.0, z];
+            assert_eq!(f.session.role(1).unwrap().position, expected);
+            let wire = f.session.fpc_state(1).unwrap().position;
+            assert!(!wire.out_of_range);
+            let decoded = f.session.waypoints.world(&wire);
+            assert!(
+                (0..3).all(|axis| (decoded[axis] - expected[axis]).abs() < 0.01),
+                "seed={seed} {name}: {decoded:?} != {expected:?}"
+            );
+        }
+    }
+}

@@ -82,10 +82,8 @@ pub fn structure_spawnpoints<'a>(
 /// `DoorNametagExtension.NamedDoors`: doors named inside rooms and connector doors that
 /// received a spawnpoint's nametag.
 pub fn named_doors(data: &MapGenData, facility: &Facility) -> HashSet<String> {
-    let in_rooms = facility
-        .rooms
-        .iter()
-        .flat_map(|room| data.room(&room.room).door_tags(room.position))
+    let in_rooms = (0..facility.rooms.len())
+        .flat_map(|index| facility.room_door_tags(data, index))
         .map(|(_, name)| name.to_owned());
     let on_connectors = facility.connectors.iter().filter_map(|c| {
         let is_door = data

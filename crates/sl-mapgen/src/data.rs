@@ -143,7 +143,13 @@ impl RoomData {
     }
 
     pub fn door_tags(&self, position: [f32; 3]) -> impl Iterator<Item = (&str, &str)> {
-        let checkpoint = self.checkpoint_name(position);
+        self.door_tags_with_checkpoint(self.checkpoint_name(position))
+    }
+
+    pub(crate) fn door_tags_with_checkpoint<'a>(
+        &'a self,
+        checkpoint: Option<&'a str>,
+    ) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
         self.door_nametags
             .iter()
             .filter(|t| t.active)
