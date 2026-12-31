@@ -1127,6 +1127,49 @@ fn a_rank_set_until_the_player_leaves_counts_instead_of_their_own() {
 }
 
 #[test]
+fn spark_has_a_permission_of_its_own_and_can_be_turned_off() {
+    use sl_game::admin::{Sender, ServerInfo};
+    use sl_metrics::spark::Spark;
+    with_ranks("spark", |ctx| {
+        let (console, player) = (Sender::Console, Sender::Player(1));
+        perm(ctx, &console, "spark tps", "turned off");
+        let measured = Spark::new(std::time::Instant::now(), 60);
+        let info = ServerInfo {
+            spark: Some(std::rc::Rc::new(std::cell::RefCell::new(measured))),
+            ..ctx.info.clone()
+        };
+        ctx.info = Box::leak(Box::new(info));
+
+        perm(ctx, &console, "perm creategroup watcher", "Done");
+        let join = format!("perm user {USER} parent set watcher");
+        perm(ctx, &console, &join, "Done");
+        for line in ["spark", "spark tps", "spark profiler start"] {
+            perm(ctx, &player, line, "Required permission: ra.spark");
+        }
+        let give = "perm group watcher permission set ra.spark true";
+        perm(ctx, &console, give, "Done");
+        assert!(ctx.roles.get(1).unwrap().remote_admin);
+        perm(ctx, &player, "spark", "- spark profiler start [seconds]");
+        perm(ctx, &player, "spark tps", "aims for 60");
+        perm(ctx, &player, "spark health", "Players: 0");
+        perm(ctx, &player, "spark plugins", "No plugin did anything");
+        perm(
+            ctx,
+            &player,
+            "spark profiler stop",
+            "Nothing is being recorded",
+        );
+        perm(ctx, &player, "spark profiler start x", "whole number");
+        perm(ctx, &player, "spark profiler start 30", "for 30 s");
+        perm(ctx, &player, "spark profiler start", "Already recording");
+        perm(ctx, &player, "spark profiler", "for 30 s more");
+        perm(ctx, &player, "spark profiler stop", "Stopped");
+        let spark = ctx.info.spark.clone().unwrap();
+        assert!(spark.borrow_mut().take_report().is_some());
+    });
+}
+
+#[test]
 fn the_map_editor_has_permissions_of_its_own() {
     use sl_admin::permissions::perm as ra;
     use sl_game::admin::Sender;

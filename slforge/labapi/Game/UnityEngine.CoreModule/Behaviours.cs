@@ -39,6 +39,8 @@ public class MonoBehaviour : Behaviour
     private readonly List<Coroutine> _coroutines = [];
     private readonly List<(string Method, float At, float Every)> _timers = [];
     private CancellationTokenSource? _destroyed;
+    private string? _plugin;
+    private string?[]? _names;
 
     internal static void Forget() => Methods.Clear();
 
@@ -83,6 +85,8 @@ public class MonoBehaviour : Behaviour
         Call(Message.Start);
     }
 
+    private PluginMeter.Turn Measure(string method) => PluginMeter.Measure(_plugin ??= PluginMeter.NameOf(GetType()), method);
+
     /// <param name="always">Also when this is turned off.</param>
     internal void Call(Message message, bool always = false)
     {
@@ -92,7 +96,11 @@ public class MonoBehaviour : Behaviour
             return;
         if ((_calls ??= Find())[(int)message] is not { } call)
             return;
-        try { call(); }
+        try
+        {
+            using (Measure((_names ??= new string?[Messages])[(int)message] ??= $"{PluginMeter.Describe(GetType())}.{message}()"))
+                call();
+        }
         catch (Exception e) { Debug.Fail(this, message.ToString(), e); }
     }
 
@@ -179,7 +187,11 @@ public class MonoBehaviour : Behaviour
 
     private void Step(Coroutine coroutine)
     {
-        try { coroutine.Step(); }
+        try
+        {
+            using (Measure(coroutine.Name))
+                coroutine.Step();
+        }
         catch (Exception e)
         {
             coroutine.IsDone = true;
@@ -249,7 +261,13 @@ public sealed class Coroutine : YieldInstruction
     private object? _waitsFor;
     private float _until;
 
-    internal Coroutine(IEnumerator routine) => _steps.Push(_first = routine);
+    internal Coroutine(IEnumerator routine)
+    {
+        _steps.Push(_first = routine);
+        Name = PluginMeter.Describe((MemberInfo)routine.GetType());
+    }
+
+    internal string Name { get; }
 
     internal bool IsDone { get; set; }
     internal bool Is(IEnumerator routine) => ReferenceEquals(_first, routine);

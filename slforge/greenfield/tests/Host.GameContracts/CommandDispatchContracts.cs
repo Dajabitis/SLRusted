@@ -45,7 +45,7 @@ internal static class CommandDispatchContracts
                 "successful approval was replayable");
             Drain(host);
             Require(Observation(host, "z-first") == "probe-alias/4/17/immutable" &&
-                Observation(host, "a-public") is null && costs.SequenceEqual(["z-first:owner_work"]),
+                Observation(host, "a-public") is null && costs.SequenceEqual(["z-first:command", "z-first:owner_work"]),
                 "wrong payload, callback owner, or cost count");
 
             Require(Query("probe-alias", out long changed, out _) == CommandClaimResult.Claimed,
@@ -70,7 +70,7 @@ internal static class CommandDispatchContracts
                 host.OwnerWork.HasPending(), "public work was not queued");
             host.Plugins.Unload("a-public");
             Drain(host);
-            Require(costs.SequenceEqual(["z-first:owner_work"]), "retirement executed queued public work");
+            Require(costs.Count(cost => cost.EndsWith(":owner_work")) == 1, "retirement executed queued public work");
             Require(Query("probe-alias", out long latest, out string? again) == CommandClaimResult.Claimed &&
                 again == "GivingItems", "fresh admin claimant not restored");
             Require(owner.Complete(latest, false, out _) == CommandExecutionResult.Denied, "abandon did not consume ticket");

@@ -17,6 +17,8 @@ pub const RA_PREFIX: &str = "ra.";
 pub const RA_ALL: &str = "ra.*";
 /// The map editor's permissions, each `ra.map-editor.<command>`; written alone it is all of them.
 pub const MAP_EDITOR: &str = "ra.map-editor";
+/// The `spark` command.
+pub const SPARK: &str = "ra.spark";
 /// The commands below `mapeditor`.
 pub const MAP_EDITOR_COMMANDS: [&str; 22] = [
     "list",

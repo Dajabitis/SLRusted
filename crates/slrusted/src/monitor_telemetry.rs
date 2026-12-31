@@ -1040,6 +1040,21 @@ impl CpuAccounting {
     }
 }
 
+/// The CPU time of the whole server between two calls, of one core.
+#[derive(Default)]
+pub(crate) struct CpuMeter {
+    last: Option<(Instant, u64)>,
+}
+
+impl CpuMeter {
+    pub(crate) fn percent(&mut self, now: Instant) -> Option<f64> {
+        let used = process_cpu_ns()?;
+        let (at, before) = self.last.replace((now, used))?;
+        let wall = now.saturating_duration_since(at).as_nanos() as f64;
+        (wall > 0.0).then(|| used.saturating_sub(before) as f64 / wall * 100.0)
+    }
+}
+
 fn cpu_clock_source() -> &'static str {
     if cfg!(windows) {
         "GetThreadTimes/GetProcessTimes"

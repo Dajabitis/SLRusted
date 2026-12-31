@@ -1,3 +1,5 @@
+using SLForge.SDK.Plugin;
+
 namespace SLForge.SDK.Events;
 
 internal interface IGenerationEventChannel
@@ -23,11 +25,16 @@ internal sealed class EventChannel<T>(Action? onChanged = null, string? name = n
 {
     private sealed class Entry(Action<T> handler, int priority, long sequence)
     {
-        public Action<T> Handler { get; } = handler;
+        private readonly string? method = MethodCosts.NameOf(handler);
         public int Priority { get; } = priority;
         public long Sequence { get; } = sequence;
         public int Disposed;
         public int InFlight;
+
+        public void Run(T value)
+        {
+            using (MethodCosts.Measure(method)) handler(value);
+        }
     }
 
     private readonly object gate = new();
@@ -154,7 +161,7 @@ internal sealed class EventChannel<T>(Action? onChanged = null, string? name = n
             foreach (var entry in snapshot)
             {
                 if (!TryEnter(entry)) continue;
-                try { entry.Handler(value); }
+                try { entry.Run(value); }
                 catch (Exception error) { reportError(errorState, error); }
                 finally { Exit(entry); }
             }
@@ -188,7 +195,7 @@ internal sealed class EventChannel<T>(Action? onChanged = null, string? name = n
                     var state = capture(value);
                     try
                     {
-                        entry.Handler(value);
+                        entry.Run(value);
                         if (validate is not null && !validate(value, state))
                         {
                             restore(value, state);

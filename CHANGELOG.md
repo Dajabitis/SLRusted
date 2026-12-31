@@ -1,5 +1,11 @@
 # Changelog
 
+## spark: what the server is busy with · unpublished, 2026-12-31
+
+- `spark tps`, `spark health` and `spark plugins` show TPS, how long a tick takes and what each plugin takes of it, LabAPI plugins one by one. See [docs/SPARK.md](docs/SPARK.md).
+- `spark profiler start` and `stop` make a report: an HTML file with a chart, the plugins of LabAPI and SLForge with their methods, and the slowest ticks.
+- The Remote Admin asks for the permission `ra.spark`. `[spark] enabled = false` in `slrusted.toml` turns it off.
+
 ## Reloading LabAPI plugins frees their memory · unpublished, 2026-12-31
 
 - `slforge reload slforge.labapi` no longer leaves the old bridge and plugins in memory. With nine plugins the server grew by 268 MB in 20 reloads, and now by 35 MB, most of it in the first ones.

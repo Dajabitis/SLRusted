@@ -12,14 +12,14 @@ namespace LabApi.Events
     /// <summary>Handlers by priority, then in the order they were added. One that throws does not stop the others.</summary>
     internal sealed class HandlerList<T> where T : Delegate
     {
-        private readonly List<(LoadPriority Priority, T Handler)> _handlers = [];
+        private readonly List<(LoadPriority Priority, T Handler, string Method)> _handlers = [];
 
         /// <param name="otherwise">For a handler that does not name one itself.</param>
         public void Add(T handler, LoadPriority otherwise = LoadPriority.Medium)
         {
             LoadPriority priority = handler.Method.GetCustomAttribute<Attributes.EventPriorityAttribute>()?.Priority ?? otherwise;
             int at = _handlers.FindIndex(known => known.Priority > priority);
-            _handlers.Insert(at < 0 ? _handlers.Count : at, (priority, handler));
+            _handlers.Insert(at < 0 ? _handlers.Count : at, (priority, handler, UnityEngine.PluginMeter.Describe(handler.Method)));
         }
 
         public void Remove(T handler)
@@ -35,12 +35,16 @@ namespace LabApi.Events
 
         public void Invoke(Action<T> call)
         {
-            foreach ((_, T handler) in _handlers.ToArray())
+            foreach ((_, T handler, string method) in _handlers.ToArray())
             {
                 string plugin = handler.Method.DeclaringType?.Assembly.GetName().Name ?? "LabAPI";
                 string? outer = Logger.Running;
                 Logger.Running = plugin;
-                try { call(handler); }
+                try
+                {
+                    using (UnityEngine.PluginMeter.Measure(plugin, method))
+                        call(handler);
+                }
                 catch (Exception e) { Logger.Write(plugin, "ERROR", $"Event handler {handler.Method.Name} failed: {e}"); }
                 finally { Logger.Running = outer; }
             }

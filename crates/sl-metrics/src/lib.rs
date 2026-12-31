@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 mod export;
 pub use export::prometheus;
 pub mod http;
+pub mod spark;
 
 /// Two buckets per octave, starting at 1 microsecond. Each upper bound is
 /// inclusive (Prometheus le); the last bucket captures overflow.
