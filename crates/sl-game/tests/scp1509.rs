@@ -472,6 +472,8 @@ struct FeedbackTrace {
     observer: Vec<Vec<u8>>,
     owner_markers: usize,
     observer_markers: usize,
+    owner_marker_payloads: Vec<Vec<u8>>,
+    observer_marker_payloads: Vec<Vec<u8>>,
 }
 
 fn feedback_packets(packets: &[(ConnectionId, Vec<u8>)], serial: u16) -> FeedbackTrace {
@@ -482,6 +484,8 @@ fn feedback_packets(packets: &[(ConnectionId, Vec<u8>)], serial: u16) -> Feedbac
         observer: Vec::new(),
         owner_markers: 0,
         observer_markers: 0,
+        owner_marker_payloads: Vec::new(),
+        observer_marker_payloads: Vec::new(),
     };
     for (receiver, bytes) in packets {
         if !matches!(*receiver, 1 | 4) {
@@ -491,8 +495,10 @@ fn feedback_packets(packets: &[(ConnectionId, Vec<u8>)], serial: u16) -> Feedbac
         if id == message_id(HITMARKER) {
             if *receiver == 1 {
                 trace.owner_markers += 1;
+                trace.owner_marker_payloads.push(body.to_vec());
             } else {
                 trace.observer_markers += 1;
+                trace.observer_marker_payloads.push(body.to_vec());
             }
         } else if id == message_id(AUTOSYNC_MESSAGE) {
             let (s, kind, payload) = read_autosync(body).unwrap();
@@ -535,6 +541,9 @@ fn projected_owner_stab_clips(predicted_flesh: bool, final_feedback: &[Vec<u8>])
 #[test]
 #[ignore = "requires exact privately admitted PB2 roles/schema/world fixture"]
 fn pb2_scp1509_owner_feedback_glass_and_secondary_trace() {
+    let owner_audio_qa = std::env::var("SLRUSTED_SCP1509_OWNER_AUDIO_QA").as_deref() == Ok("1");
+    let mut expected_marker = NetworkWriter::new();
+    sl_game::damage::write_hitmarker(&mut expected_marker, 1.0);
     let root = trace_data_root();
     for (name, expected) in [
         (
@@ -803,6 +812,10 @@ fn pb2_scp1509_owner_feedback_glass_and_secondary_trace() {
                 u8::from(native_feedback == msg::ATTACK_PERFORMED_HIT_FLESH),
             ],
         ];
+        let mut expected_owner = expected.clone();
+        if owner_audio_qa && native_feedback == msg::ATTACK_PERFORMED_HIT_FLESH {
+            expected_owner[1][1] = 0;
+        }
         let hp2 = f.session.health(2).unwrap().health;
         let hp3 = f.session.health(3).unwrap().health;
         let pane_broken = f.world.get(pane).unwrap().components[component]
@@ -815,12 +828,14 @@ fn pb2_scp1509_owner_feedback_glass_and_secondary_trace() {
             projected_owner_stab_clips(native_predicted_flesh, &actual.owner),
             projected_owner_stab_clips(false, &actual.owner)
         );
-        if actual.owner != expected
+        if actual.owner != expected_owner
             || actual.observer != expected
             || actual.owner_markers != markers
             || actual.observer_markers != 0
+            || actual.owner_marker_payloads != vec![expected_marker.as_bytes().to_vec(); markers]
+            || !actual.observer_marker_payloads.is_empty()
         {
-            errors.push(format!("{label}: expected {expected:?}, owner markers {markers}, observer markers 0; actual {actual:?}"));
+            errors.push(format!("{label}: expected owner {expected_owner:?}, observer {expected:?}, owner markers {markers}, observer markers 0; actual {actual:?}"));
         }
         if (before_a - hp2 - primary_damage).abs() > 0.05
             || (before_b - hp3 - secondary_damage).abs() > 0.05
@@ -829,10 +844,17 @@ fn pb2_scp1509_owner_feedback_glass_and_secondary_trace() {
             errors.push(format!("{label}: expected damage ({primary_damage},{secondary_damage}) broken={broken}; actual ({},{}) broken={pane_broken}",before_a-hp2,before_b-hp3));
         }
         if label == "single target" {
-            // Same native on-wire final event supports both prediction outcomes;
-            // blindly suppressing bool=true would silence a late-arriving target.
-            assert_eq!(projected_owner_stab_clips(true, &actual.owner), 2);
-            assert_eq!(projected_owner_stab_clips(false, &actual.owner), 1);
+            // A/B model only. The QA experiment removes one world clip for
+            // an already predicted hit, but also removes late flesh feedback
+            // when local prediction missed. Marker payload stays identical.
+            assert_eq!(
+                projected_owner_stab_clips(true, &actual.owner),
+                if owner_audio_qa { 1 } else { 2 }
+            );
+            assert_eq!(
+                projected_owner_stab_clips(false, &actual.owner),
+                if owner_audio_qa { 0 } else { 1 }
+            );
         }
     }
     assert!(
