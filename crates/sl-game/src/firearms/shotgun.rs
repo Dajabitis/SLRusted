@@ -1042,7 +1042,7 @@ impl State {
         }
         // The pump clip's `Pump` event.
         if let Some(job) = &mut self.pump_job {
-            if job.rate_parameter == RateParameter::Draw {
+            if matches!(job.rate_parameter, RateParameter::Draw) {
                 job.change_speed(
                     now,
                     table
