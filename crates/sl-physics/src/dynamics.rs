@@ -774,6 +774,8 @@ impl Dynamics {
         destination.translation += offset;
         chamber.previous.translation += offset;
         chamber.target.translation += offset;
+        #[cfg(feature = "experimental-ordinary-zero-spin-qa")]
+        let mut qa_moved = Vec::new();
         Self::move_waypoint(
             &mut self.world.bodies,
             &self.items,
@@ -781,7 +783,13 @@ impl Dynamics {
             *chamber,
             destination,
             true,
+            #[cfg(feature = "experimental-ordinary-zero-spin-qa")]
+            &mut qa_moved,
         );
+        #[cfg(feature = "experimental-ordinary-zero-spin-qa")]
+        for handle in qa_moved {
+            experimental_zero_spin_qa::cancel(self, handle);
+        }
         if traced_item().is_some() && trace_elevator() {
             eprintln!("elevator trace relocate chamber={id} offset={offset:?}");
         }
@@ -861,6 +869,9 @@ impl Dynamics {
         chamber: Chamber,
         next: r::Pose,
         report_relocation: bool,
+        #[cfg(feature = "experimental-ordinary-zero-spin-qa")] qa_moved: &mut Vec<
+            r::RigidBodyHandle,
+        >,
     ) {
         let start = *bodies[chamber.body].position();
         let delta_rotation = next.rotation * start.rotation.inverse();
@@ -884,6 +895,8 @@ impl Dynamics {
                 if start.rotation != next.rotation {
                     body.set_linvel(delta_rotation * body.linvel(), false);
                 }
+                #[cfg(feature = "experimental-ordinary-zero-spin-qa")]
+                qa_moved.push(handle); // Awake waypoint transport is not always reported.
                 if report_relocation || body.is_sleeping() {
                     transported.insert(handle);
                 }
@@ -2037,6 +2050,8 @@ impl Dynamics {
             // Sample the gameplay trajectory at this fixed tick, including carried fractional time.
             let t = ((f64::from(step) * self.fixed_step - carried_time) / frame_dt).clamp(0.0, 1.0)
                 as f32;
+            #[cfg(feature = "experimental-ordinary-zero-spin-qa")]
+            let mut qa_moved = Vec::new();
             for chamber in self.chambers.values() {
                 let body = &mut self.world.bodies[chamber.body];
                 if chamber.previous != chamber.target || *body.position() != chamber.target {
@@ -2051,9 +2066,15 @@ impl Dynamics {
                             *chamber,
                             next,
                             false,
+                            #[cfg(feature = "experimental-ordinary-zero-spin-qa")]
+                            &mut qa_moved,
                         );
                     }
                 }
+            }
+            #[cfg(feature = "experimental-ordinary-zero-spin-qa")]
+            for handle in qa_moved {
+                experimental_zero_spin_qa::cancel(self, handle);
             }
             self.clamp_angular_velocities(&mut angular_damping_overrides);
             #[cfg(feature = "experimental-ordinary-zero-spin-qa")]
@@ -3086,6 +3107,7 @@ mod tests {
     fn zero_spin_qa_excludes_constraints_nonccd_sleep_and_forces() {
         for variant in [
             "no_ccd",
+            "global_ccd0",
             "locked",
             "sleep",
             "force",
@@ -3095,6 +3117,9 @@ mod tests {
         ] {
             let mut map = experimental_cuboid_world();
             let sim = map.dynamics_mut().unwrap();
+            if variant == "global_ccd0" {
+                sim.world.integration_parameters.max_ccd_substeps = 0;
+            }
             let motion = Motion {
                 velocity: [3., 0., 0.],
                 ..Motion::at([0., 2., 0.], ROTATION)
@@ -3125,6 +3150,76 @@ mod tests {
             );
             assert!(!sim.experimental_raw_falls.contains(&h), "{variant}");
             assert_eq!(sim.world.bodies[h].soft_ccd_prediction(), 0., "{variant}");
+        }
+    }
+
+    #[cfg(feature = "experimental-ordinary-zero-spin-qa")]
+    #[test]
+    fn zero_spin_qa_excludes_initial_chamber_contents_and_entering_awake_pickups() {
+        let mut map = experimental_cuboid_world();
+        let sim = map.dynamics_mut().unwrap();
+        sim.set_chamber_waypoint(CHAMBER, [0., 1., 0.], [4., 2., 4.]);
+        let motion = Motion {
+            velocity: [3., 0., 0.],
+            ..Motion::at([12., 1.5, 0.], ROTATION)
+        };
+        assert!(sim.spawn_item(ID, ASSET, motion, Some(0.7), true, None));
+        let h = sim.items[&ID];
+        assert!(sim.inside_chamber_waypoint(h));
+        assert!(!sim.experimental_zero_spin_eligible.contains(&h));
+        assert!(!sim.experimental_raw_falls.contains(&h));
+        assert!(sim.remove(ID));
+        let entering = Motion {
+            position: [9.96, 1.5, 0.],
+            ..motion
+        };
+        assert!(sim.spawn_item(ID, ASSET, entering, Some(0.7), true, None));
+        let h = sim.items[&ID];
+        assert!(!sim.inside_chamber_waypoint(h));
+        assert!(sim.experimental_zero_spin_eligible.contains(&h));
+        sim.advance(STEP, &mut Vec::new());
+        assert!(sim.inside_chamber_waypoint(h));
+        assert!(!sim.motion(ID).unwrap().sleeping);
+        assert!(!sim.experimental_zero_spin_eligible.contains(&h));
+        assert!(!sim.experimental_raw_falls.contains(&h));
+        assert_eq!(sim.world.bodies[h].soft_ccd_prediction(), 0.);
+        assert!(sim.world.bodies[h].is_ccd_enabled());
+    }
+
+    #[cfg(feature = "experimental-ordinary-zero-spin-qa")]
+    #[test]
+    fn zero_spin_qa_cancels_actual_awake_waypoint_motion_even_without_relocation_report() {
+        for report in [false, true] {
+            let mut map = experimental_cuboid_world();
+            let sim = map.dynamics_mut().unwrap();
+            // Waypoint bounds arrive after ordinary spawn: ensure the body was enrolled
+            // and has a nonzero predictive horizon before the real transport call.
+            let m = Motion {
+                velocity: [3., 0., 0.],
+                ..Motion::at([12., 1.5, 0.], ROTATION)
+            };
+            assert!(sim.spawn_item(ID, ASSET, m, Some(0.7), true, None));
+            let h = sim.items[&ID];
+            assert!(sim.experimental_zero_spin_eligible.contains(&h));
+            experimental_soft_ccd::prepare(sim);
+            assert!(sim.world.bodies[h].soft_ccd_prediction() > 0.0);
+            sim.set_chamber_waypoint(CHAMBER, [0., 1., 0.], [4., 2., 4.]);
+            assert!(sim.inside_chamber_waypoint(h));
+            if report {
+                sim.relocate_chamber(CHAMBER, [0., 0.2, 0.]);
+            } else {
+                sim.pose_chamber(CHAMBER, [12., 0.2, 0.], ROTATION);
+                sim.advance(STEP, &mut Vec::new());
+            }
+            let after = sim.motion(ID).unwrap();
+            assert!(!after.sleeping && after.position[1] > 1.6, "{after:?}");
+            assert!(
+                !sim.experimental_zero_spin_eligible.contains(&h),
+                "report={report}"
+            );
+            assert!(!sim.experimental_raw_falls.contains(&h));
+            assert_eq!(sim.world.bodies[h].soft_ccd_prediction(), 0.);
+            assert!(sim.world.bodies[h].is_ccd_enabled());
         }
     }
     fn attach(map: &mut PhysicsWorld, data: DynamicsData, spec: RigidBodyData, ball: Placement) {
