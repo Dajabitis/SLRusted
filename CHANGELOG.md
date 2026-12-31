@@ -1,5 +1,11 @@
 # Changelog
 
+## rspark: what the server is busy with · unpublished, 2026-12-31
+
+- `rspark tps`, `rspark health` and `rspark plugins` show TPS, how long a tick takes and what each plugin takes of it, LabAPI plugins one by one. `profiler` is another name for `rspark`. See [docs/RSPARK.md](docs/RSPARK.md).
+- `rspark profiler start` and `stop` make a report: an HTML file with a chart, the plugins of LabAPI and SLForge with their methods, and the slowest ticks.
+- The Remote Admin asks for the permission `ra.rspark`. `[rspark] enabled = false` in `slrusted.toml` turns it off.
+
 ## Newest fixes taken from the original's beta · unpublished, 2026-12-31
 
 - The log says so when players could not be disconnected while the server stops.

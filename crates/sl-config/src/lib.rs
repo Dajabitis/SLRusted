@@ -183,6 +183,12 @@ report_interval = 0
 # Serve the Prometheus text exposition over HTTP on this loopback address (empty disables).
 # Only 127.0.0.1 / ::1 binds are accepted; nothing is sent anywhere by the server itself.
 prometheus_bind = ""
+
+[rspark]
+# The rspark command: TPS, how long a tick takes and what each plugin takes of it. Reports are made
+# in the folder rspark of the app folder. A change needs a restart.
+enabled = true
+
 [inventory]
 # ServerConfigSynchronizer category and ammo limits (limit_category_*, limit_ammo*).
 # Category limits: negative values count as their magnitude (one item of that category).
@@ -574,6 +580,7 @@ pub struct Config {
     pub inventory: Inventory,
     pub ff_detector: FriendlyFire,
     pub metrics: MetricsSettings,
+    pub rspark: RsparkSettings,
     pub runtime: RuntimeSettings,
     pub slforge: SlForgeSettings,
 }
@@ -670,6 +677,19 @@ pub struct MetricsSettings {
     pub report_interval: u32,
     /// Loopback socket address for the Prometheus HTTP endpoint; empty disables it.
     pub prometheus_bind: String,
+}
+
+/// The `rspark` command and its measurements.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct RsparkSettings {
+    pub enabled: bool,
+}
+
+impl Default for RsparkSettings {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 /// `ServerConfigSynchronizer` inventory limits (`limit_category_*`, `limit_ammo*`).

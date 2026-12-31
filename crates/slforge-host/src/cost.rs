@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 const MAX_NAME: usize = 128;
-const MAX_KEYS: usize = 512;
+const MAX_KEYS: usize = 1024;
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
@@ -21,6 +21,15 @@ struct CostStat {
     total_ns: u64,
     max_ns: u64,
     rejections: u64,
+    recent: Recent,
+}
+
+/// What came since [`CostRegistry::take_recent`] was asked last.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct Recent {
+    calls: u64,
+    total_ns: u64,
+    max_ns: u64,
 }
 
 #[derive(Default)]
@@ -30,6 +39,8 @@ struct CostInner {
     entries: BTreeMap<String, BTreeMap<String, CostStat>>,
     keys: usize,
     dropped_records: u64,
+    /// Without those that a plugin has reported for others, as its own time holds theirs.
+    total_ns: u64,
 }
 
 impl CostInner {
@@ -84,10 +95,18 @@ impl CostRegistry {
         {
             return false;
         }
-        lock(&self.inner).update(plugin_id, operation, |stat| {
+        let mut inner = lock(&self.inner);
+        if !plugin_id.contains('/') {
+            inner.total_ns = inner.total_ns.saturating_add(elapsed_ns);
+        }
+        inner.update(plugin_id, operation, |stat| {
             stat.calls = stat.calls.saturating_add(1);
             stat.total_ns = stat.total_ns.saturating_add(elapsed_ns);
             stat.max_ns = stat.max_ns.max(elapsed_ns);
+            let recent = &mut stat.recent;
+            recent.calls += 1;
+            recent.total_ns = recent.total_ns.saturating_add(elapsed_ns);
+            recent.max_ns = recent.max_ns.max(elapsed_ns);
         })
     }
 
@@ -113,6 +132,31 @@ impl CostRegistry {
         removed
     }
 
+    /// What all plugins together have taken so far. Nothing resets it.
+    pub fn total_ns(&self) -> u64 {
+        lock(&self.inner).total_ns
+    }
+
+    /// Plugin, operation, calls, their time and the longest one, of what ran since the last call.
+    /// The totals of [`Self::snapshot`] stay as they are.
+    pub fn take_recent<T>(&self, mut each: impl FnMut(&str, &str, u64, u64, u64) -> T) -> Vec<T> {
+        let mut rows = Vec::new();
+        for (plugin, operations) in &mut lock(&self.inner).entries {
+            for (operation, stat) in operations {
+                let recent = std::mem::take(&mut stat.recent);
+                if recent.calls > 0 {
+                    let Recent {
+                        calls,
+                        total_ns,
+                        max_ns,
+                    } = recent;
+                    rows.push(each(plugin, operation, calls, total_ns, max_ns));
+                }
+            }
+        }
+        rows
+    }
+
     pub fn snapshot(&self) -> Vec<CostSnapshot> {
         let inner = lock(&self.inner);
         let mut rows = Vec::with_capacity(inner.keys);
@@ -135,7 +179,11 @@ impl CostRegistry {
     /// Return and clear all measurements, including the dropped-record counter. A drain is a
     /// boundary: a later snapshot reports only losses that happened after this one.
     pub fn take_snapshot(&self) -> Vec<CostSnapshot> {
-        let drained = std::mem::take(&mut *lock(&self.inner));
+        let mut inner = lock(&self.inner);
+        let total_ns = inner.total_ns;
+        let drained = std::mem::take(&mut *inner);
+        inner.total_ns = total_ns;
+        drop(inner);
         let mut rows = Vec::with_capacity(drained.keys);
         for (plugin_id, ops) in drained.entries {
             for (operation, stat) in ops {
@@ -255,6 +303,32 @@ mod tests {
         assert_eq!(registry.snapshot()[0].rejections, 1);
         assert_eq!(registry.discard_plugin("fixture"), 1);
         assert!(registry.snapshot().is_empty());
+    }
+
+    #[test]
+    fn recent_calls_are_given_once_and_the_totals_stay() {
+        let registry = CostRegistry::default();
+        let recent = || {
+            registry.take_recent(|plugin, operation, calls, total, max| {
+                (format!("{plugin}/{operation}"), calls, total, max)
+            })
+        };
+        registry.record("fixture", "tick", 10);
+        registry.record("fixture", "tick", 30);
+        registry.record("fixture/inner", "tick", 25);
+        registry.record_rejection("other", "tick");
+        let expected = [
+            ("fixture/tick".to_owned(), 2, 40, 30),
+            ("fixture/inner/tick".to_owned(), 1, 25, 25),
+        ];
+        assert_eq!(recent(), expected);
+        assert!(recent().is_empty());
+        registry.record("fixture", "tick", 5);
+        assert_eq!(recent(), [("fixture/tick".to_owned(), 1, 5, 5)]);
+        assert_eq!(registry.snapshot()[0].total_ns, 45);
+        assert_eq!(registry.total_ns(), 45);
+        registry.take_snapshot();
+        assert_eq!(registry.total_ns(), 45);
     }
 
     #[test]

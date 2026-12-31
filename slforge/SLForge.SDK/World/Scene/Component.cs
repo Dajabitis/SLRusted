@@ -100,6 +100,8 @@ internal sealed class SceneScope(object tag)
         Dispatch(Done(Wire.Destroy(id)));
     }
 
+    static string MethodOf(ScenePhase phase) => phase == ScenePhase.Awake ? nameof(ScenePhase.Awake) : $"On{phase}";
+
     // One bounded native result per operation. Process nested removals before
     // pending notifications; stale update entries are skipped without callbacks.
     internal void Dispatch(IReadOnlyList<SceneSignal> signals, float delta = 0)
@@ -124,7 +126,11 @@ internal sealed class SceneScope(object tag)
             terminalCallback = terminal;
             inside = item.Owner.Id;
             destroyRequested = false;
-            try { item.Invoke(signal.Phase, delta); }
+            try
+            {
+                using (MethodCosts.Measure(PluginCosts.IsMeasured ? MethodCosts.NameOf(item.GetType(), MethodOf(signal.Phase)) : null))
+                    item.Invoke(signal.Phase, delta);
+            }
             catch (Exception e) { failed = true; error ??= e; }
             finally
             {

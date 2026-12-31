@@ -1127,6 +1127,60 @@ fn a_rank_set_until_the_player_leaves_counts_instead_of_their_own() {
 }
 
 #[test]
+fn rspark_has_a_permission_of_its_own_and_can_be_turned_off() {
+    use sl_game::admin::{Sender, ServerInfo};
+    use sl_metrics::rspark::Rspark;
+    with_ranks("rspark", |ctx| {
+        let (console, player) = (Sender::Console, Sender::Player(1));
+        perm(ctx, &console, "rspark tps", "turned off");
+        let measured = Rspark::new(std::time::Instant::now(), 60);
+        let info = ServerInfo {
+            rspark: Some(std::rc::Rc::new(std::cell::RefCell::new(measured))),
+            ..ctx.info.clone()
+        };
+        ctx.info = Box::leak(Box::new(info));
+
+        perm(ctx, &console, "perm creategroup watcher", "Done");
+        let join = format!("perm user {USER} parent set watcher");
+        perm(ctx, &console, &join, "Done");
+        for line in [
+            "rspark",
+            "rspark tps",
+            "rspark profiler start",
+            "profiler start",
+        ] {
+            perm(ctx, &player, line, "Required permission: ra.rspark");
+        }
+        let give = "perm group watcher permission set ra.rspark true";
+        perm(ctx, &console, give, "Done");
+        assert!(ctx.roles.get(1).unwrap().remote_admin);
+        perm(ctx, &player, "rspark", "- rspark profiler start [seconds]");
+        perm(ctx, &player, "rspark tps", "aims for 60");
+        perm(ctx, &player, "rspark health", "Players: 0");
+        perm(ctx, &player, "rspark plugins", "No plugin did anything");
+        perm(
+            ctx,
+            &player,
+            "rspark profiler stop",
+            "Nothing is being recorded",
+        );
+        perm(ctx, &player, "rspark profiler start x", "whole number");
+        perm(ctx, &player, "rspark profiler start 30", "for 30 s");
+        perm(ctx, &player, "rspark profiler start", "Already recording");
+        perm(ctx, &player, "rspark profiler", "for 30 s more");
+        perm(ctx, &player, "rspark profiler stop", "Stopped");
+        // The other name, and without saying it twice.
+        perm(ctx, &player, "profiler tps", "aims for 60");
+        perm(ctx, &player, "profiler start 20", "for 20 s");
+        perm(ctx, &player, "PROFILER Cancel", "without a report");
+        perm(ctx, &player, "profiler start 10", "for 10 s");
+        perm(ctx, &player, "profiler stop", "Stopped");
+        let rspark = ctx.info.rspark.clone().unwrap();
+        assert!(rspark.borrow_mut().take_report().is_some());
+    });
+}
+
+#[test]
 fn the_map_editor_has_permissions_of_its_own() {
     use sl_admin::permissions::perm as ra;
     use sl_game::admin::Sender;

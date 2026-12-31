@@ -18,6 +18,8 @@ internal sealed class LabCommand(ICommand command) : SdkCommands.ICommand, SdkCo
         [typeof(GameConsoleCommandHandler)] = typeof(SdkCommands.GameConsoleCommandHandler),
     };
 
+    private readonly string _method = $"{UnityEngine.PluginMeter.Describe(command.GetType())}.Execute()";
+
     public string Command => command.Command;
     public string[] Aliases => command.Aliases ?? [];
     public string Description => command.Description ?? string.Empty;
@@ -34,7 +36,9 @@ internal sealed class LabCommand(ICommand command) : SdkCommands.ICommand, SdkCo
             response = "You are no longer on the server.";
             return false;
         }
-        bool done = command.Execute(arguments, from, out response);
+        bool done;
+        using (UnityEngine.PluginMeter.Measure(UnityEngine.PluginMeter.NameOf(command.GetType()), _method))
+            done = command.Execute(arguments, from, out response);
         response ??= string.Empty;
         return done;
     }

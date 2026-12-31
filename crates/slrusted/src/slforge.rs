@@ -1823,6 +1823,39 @@ impl Runtime {
         }
     }
 
+    fn costs(&self) -> Option<&slforge_host::cost::CostRegistry> {
+        #[cfg(all(
+            feature = "greenfield-game-interop",
+            target_arch = "x86_64",
+            target_endian = "little"
+        ))]
+        if let Some(owner) = &self.greenfield {
+            return Some(owner.costs());
+        }
+        None
+    }
+
+    /// All the time plugins have taken so far.
+    pub(crate) fn plugins_ns(&self) -> u64 {
+        self.costs().map_or(0, |costs| costs.total_ns())
+    }
+
+    /// What each plugin did since the last call, for `rspark`.
+    pub(crate) fn take_recent_costs(&self) -> Vec<sl_metrics::rspark::Cost> {
+        let Some(costs) = self.costs() else {
+            return Vec::new();
+        };
+        costs.take_recent(
+            |plugin, operation, calls, total_ns, max_ns| sl_metrics::rspark::Cost {
+                plugin: plugin.to_owned(),
+                operation: operation.to_owned(),
+                calls,
+                total_ns,
+                max_ns,
+            },
+        )
+    }
+
     /// Drain per-plugin call costs for the adaptive scheduler. No game state is exposed here.
     pub fn take_cost_snapshot(&self) -> Vec<slforge_host::cost::CostSnapshot> {
         #[cfg(all(

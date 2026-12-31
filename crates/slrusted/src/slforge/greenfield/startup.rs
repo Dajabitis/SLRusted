@@ -255,6 +255,10 @@ impl ManagedRuntime {
         self.costs.take_snapshot()
     }
 
+    pub(in crate::slforge) fn costs(&self) -> &CostRegistry {
+        &self.costs
+    }
+
     pub(in crate::slforge) fn callback_view(&self) -> Arc<OwnerCallbacks> {
         Arc::clone(self.callbacks.view())
     }

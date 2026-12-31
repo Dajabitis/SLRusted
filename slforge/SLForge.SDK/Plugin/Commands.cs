@@ -219,7 +219,12 @@ internal sealed class PluginCommandRegistry : IPluginCommands
     Func<PluginCommandContext, string?> QueueHandler(Action<PluginCommandContext> handler)
     {
         ArgumentNullException.ThrowIfNull(handler);
-        return context => enqueue(() => handler(context))
+        string? method = MethodCosts.NameOf(handler);
+        void Run(PluginCommandContext context)
+        {
+            using (MethodCosts.Measure(method)) handler(context);
+        }
+        return context => enqueue(() => Run(context))
             ? "Queued."
             : "Command queue is unavailable; try again later.";
     }
@@ -264,7 +269,11 @@ internal sealed class PluginCommandRegistry : IPluginCommands
             response = null;
             return false;
         }
-        response = entry.Handler(context);
+        // Of a command class the handler is the SDK's own.
+        string? method = !PluginCosts.IsMeasured ? null
+            : entry.Command is { } command ? MethodCosts.NameOf(command.GetType(), nameof(command.Execute))
+            : MethodCosts.NameOf(entry.Handler);
+        using (MethodCosts.Measure(method)) response = entry.Handler(context);
         return true;
     }
 

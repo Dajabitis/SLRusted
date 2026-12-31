@@ -36,9 +36,12 @@ public sealed class UntidyPlugin : Plugin<UntidyConfig>
 
     private static IEnumerator<float> Forever()
     {
+        Timing.CallDelayed(0, Once);
         while (true)
             yield return Timing.WaitForSeconds(1);
     }
+
+    private static void Once() { }
 }
 
 [HarmonyPatch(typeof(DoorEvents), nameof(DoorEvents.TriggerAction))]

@@ -15,8 +15,14 @@ try
     File.Copy(typeof(BridgeContext).Assembly.Location, Path.Combine(plugins, "Untidy.dll"));
 
     List<(string Name, WeakReference Context)> gone = [];
+    HashSet<string> measured = [];
     for (int i = 0; i < Reloads; i++)
-        gone.AddRange(LoadAndUnload(root));
+        gone.AddRange(LoadAndUnload(root, measured));
+    if (!measured.SetEquals(new[] { "Enable", "Forever", "Once" }.Select(method => $"SLForge.LabApi.Tests: UntidyPlugin.{method}()")))
+    {
+        Console.WriteLine($"FAIL: measured {string.Join(", ", measured)}");
+        return 1;
+    }
     // Harmony holds on to the last method it has patched, until it patches another one.
     gone.RemoveRange(gone.Count - 2, 2);
     // An unloaded context takes several collections, one for each thing that has a finalizer.
@@ -33,13 +39,17 @@ finally { Directory.Delete(root, recursive: true); }
 
 // Nothing of the bridge may stay in a variable of the caller.
 [MethodImpl(MethodImplOptions.NoInlining)]
-static (string, WeakReference)[] LoadAndUnload(string root)
+static (string, WeakReference)[] LoadAndUnload(string root, HashSet<string> measured)
 {
     BridgeContext context = new();
     Assembly bridge = context.LoadFromAssemblyName(new("SLForge.LabApi"));
     Assembly labApi = context.LoadFromAssemblyName(new("LabApi"));
     labApi.GetType("LabApi.Features.Wrappers.Server", true)!.GetProperty("Port", Any)!.SetValue(null, (ushort)7777);
     labApi.GetType("LabApi.Loader.Features.Paths.PathManager", true)!.GetMethod("Use", Any)!.Invoke(null, [root]);
+
+    // How long the coroutines of the plugin take is told apart, also for one that the other one starts.
+    Type meter = context.LoadFromAssemblyName(new("UnityEngine.CoreModule")).GetType("UnityEngine.PluginMeter", true)!;
+    meter.GetField("Report", Any)!.SetValue(null, (Action<string, string, long>)((plugin, operation, _) => { measured.Add($"{plugin}: {operation}"); }));
 
     // The commands are the server's. This plugin has none.
     Type loaderType = bridge.GetType("SLForge.LabApi.PluginLoader", true)!;

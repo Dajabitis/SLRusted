@@ -92,7 +92,11 @@ internal sealed class PluginLoader(SdkPlugin.IPluginCommands commands)
         plugin.LoadConfigs();
         List<IDisposable> registered = LabCommand.Register(commands, TypesOf(plugin.GetType().Assembly), problem => Log("ERROR", $"{plugin.Name}: {problem}"));
         HarmonyPatches.Running = plugin.GetType().Assembly;
-        try { plugin.Enable(); }
+        try
+        {
+            using (UnityEngine.PluginMeter.Measure(UnityEngine.PluginMeter.NameOf(plugin.GetType()), $"{UnityEngine.PluginMeter.Describe(plugin.GetType())}.Enable()"))
+                plugin.Enable();
+        }
         catch
         {
             registered.ForEach(command => command.Dispose());
