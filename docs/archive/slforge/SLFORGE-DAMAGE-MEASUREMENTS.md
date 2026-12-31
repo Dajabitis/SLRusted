@@ -18,7 +18,7 @@ after the code commit. No new module loader or generator was implemented.
 
 ## Original workload: one listener halves damage
 
-[Paired driver](../crates/sl-game/tests/custom_items/bench.rs): both handlers
+[Paired driver](../../../crates/sl-game/tests/custom_items/bench.rs): both handlers
 see a newly constructed event, no attacker, no role or identity enrichment,
 and input 20. Both must produce 10; -1 and zero are also checked. This
 bypasses Session and CoreCLR. Times in ns/event including event construction.
@@ -41,7 +41,7 @@ that the small negative Release difference is a real speedup over raw.
 
 * **Rust transaction.** Both registrations go through the same scoped
   EventBus dispatch, lifetime check and dynamic callback. The raw path edits
-  the event directly. The [public adapter](../crates/sl-game/src/slforge_sdk.rs)
+  the event directly. The [public adapter](../../../crates/sl-game/src/slforge_sdk.rs)
   copies victim identity, role, flags, damage and cancellation into an isolated
   editable value. It validates proposed damage, catches plugin failures and
   commits changes only on success. A cancellation cannot be undone. This
@@ -80,7 +80,7 @@ that the small negative Release difference is a real speedup over raw.
   These handlers read Damage, not repeated Player/Role; the memory saving
   does not imply a faster managed-only handler or every getter.
 * **Cost callback.** An interested managed plugin also reports timing to the
-  real [native sink](../crates/slforge-inprocess/src/cost.rs). Previously it
+  real [native sink](../../../crates/slforge-inprocess/src/cost.rs). Previously it
   owned the two decoded names and then built another owned map key, even
   on a hit. For 10-byte IDs and the 13-byte operation `before_damage` this
   exactly accounts for 4 requests / 46 bytes. Validated immutable UTF-8 is
@@ -111,7 +111,7 @@ and overlapping ranges are not evidence of speedups.
 
 ### Pure Rust and controls
 
-The [native probe](../crates/sl-game/tests/custom_items/damage_matrix.rs)
+The [native probe](../../../crates/sl-game/tests/custom_items/damage_matrix.rs)
 uses the real scoped event bus before starting the host. 100,000 events per
 batch (10,000 at 100 listeners). `guard` stages just the scalar and wraps
 the edit in a fallible guard; `validate` also checks bounds. These controls
@@ -142,8 +142,8 @@ prove one cause for every raw timing fluctuation.
 
 ### Managed only
 
-[Driver](../slforge/tests/SLForge.SDK.Tests/DamageMatrix.cs) calls the SDK
-typed dispatch using the same [plugin](../slforge/tests/FixturePlugin/DamageCostProbe.cs).
+[Driver](../../../slforge/tests/SLForge.SDK.Tests/DamageMatrix.cs) calls the SDK
+typed dispatch using the same [plugin](../../../slforge/tests/FixturePlugin/DamageCostProbe.cs).
 `managed-new` includes constructing the event; `managed-reuse` resets a
 prebuilt object as a measurement control only. No FFI, PluginManager,
 tag scope or cost sink. 100,000 events per batch (20,000 at 100 listeners).
@@ -260,10 +260,10 @@ foreach ($order in 'ABC','BCA','CAB') {
 }
 ```
 
-[Preparation](../slforge/tests/prepare-damage-baselines.py) exports pinned
+[Preparation](../../../slforge/tests/prepare-damage-baselines.py) exports pinned
 Git blobs with no checkout switch. The ABI 21 overlay omits only SDK-22
 probe blocks, shares the TLS counter, and compiles matching baseline SDK
-and host. The fixture path override is test-only. The [runner](../slforge/tests/measure-damage.ps1)
+and host. The fixture path override is test-only. The [runner](../../../slforge/tests/measure-damage.ps1)
 refreshes affected **temporary** source roots to avoid stale relative Cargo
 fingerprints without cleaning, changing flags or creating another target.
 It checks source ABI, driver path, matching host, fixture hashes, counts,
@@ -300,7 +300,7 @@ extra check is not folded into the three-process figures.
 
 * 439 managed checks; HelloPlugin Release build; six real C# and six Rust
   scenarios (welcome, damage, injector, bleeding, admin, world). The
-  [managed runner](../slforge/tests/run-public-api.ps1) requires a positive
+  [managed runner](../../../slforge/tests/run-public-api.ps1) requires a positive
   six-plugin marker, not a zero-test exit.
 * 55 distinct targeted Rust test names passed: 12 custom-items integration,
   5 cost registry, 7 production host/layout plus the opt-in legacy rejection,

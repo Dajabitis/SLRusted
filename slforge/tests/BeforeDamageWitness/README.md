@@ -4,7 +4,7 @@ Build this DLL against the exact candidate SDK with /p:BeforeDamageSdkAssembly=<
 Stage the DLL in a fresh test plugin scope with id conformance.damage, apiVersion 2,
 entryAssembly BeforeDamageWitness.dll, and entryType BeforeDamageWitness (or
 IdleBeforeDamageWitness for idle). Use the exact native BeforeDamage selector
-and trusted offline fixture env in docs/slforge-before-damage-optin-586.md.
+and trusted offline fixture env in docs/archive/slforge/slforge-before-damage-optin-586.md.
 
 Run separately:
 - current56-active/current96-active/current120-active/current144-active: private flag on,

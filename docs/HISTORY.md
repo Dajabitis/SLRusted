@@ -2,6 +2,10 @@
 
 The 12 December 2026 cleanup separates durable guides and current status from historical research. The original documentation snapshot is preserved unchanged in the separate private `SLRusted-documentation-history-20261212.zip` (including `ARCHIVE-MANIFEST.json` with original paths and SHA-256). Keep it outside Git; it is not a public release or a current parity claim. The current source archive does not include that external history ZIP to avoid reintroducing bulk into the checkout.
 
+## January 2027 layout
+
+The dated PB1, PB2 and SLForge records from the public beta tree now live in [the archive](archive/README.md). Network and optional Windows tooling notes are grouped in [engineering references](reference/README.md). Git history preserves the original paths and contents; cross-links in the current tree follow the new locations. Existing code-linked reports, generated ledgers and package inputs intentionally stay at their established paths. No evidence bundle has been removed.
+
 ## Read first
 
 - [Current status](../STATUS.md), [plan](../PLAN.md), [client QA](../CLIENT_QA_REQUIRED.md), [changelog](../CHANGELOG.md).
