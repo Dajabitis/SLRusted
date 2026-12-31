@@ -79,6 +79,7 @@ pub struct Template {
     reload_start: Sequence,
     load_one: Sequence,
     load_two: Sequence,
+    load_one_full_exit: f32,
     load_two_full_exit: f32,
     reload_end: Sequence,
     reload_pickup: Option<Sequence>,
@@ -91,6 +92,8 @@ pub struct Template {
     /// Registered gunshot indices by remaining chamber count (`_shotClipPerBarrelIndex`).
     shot_clips: Vec<u8>,
     dry_fire_clip: Option<u8>,
+    /// Per spent-shell slot, the authored cosmetic callbacks in UnityEvent order.
+    shell_clutter: Vec<Vec<u8>>,
 }
 
 impl Template {
@@ -199,29 +202,28 @@ impl Template {
             sequence.length = (sequence.length - offset) / pickup.speed;
             Some(sequence)
         });
-        let load_two_full_exit = raw.animator.as_ref()?.layers.iter().find_map(|layer| {
-            let load_two = layer
-                .states
-                .iter()
-                .find(|state| state.name == "DBB_loadTwo")?;
-            let end = layer
-                .states
-                .iter()
-                .find(|state| state.name == "DBB_reloadEnd")?;
-            load_two
-                .transitions
-                .iter()
-                .find(|transition| {
-                    transition.destination_state == Some(end.index)
-                        && transition.has_exit_time
-                        && transition.conditions.iter().any(|condition| {
-                            condition.param == "LoadableAmmo"
-                                && condition.matches(0.0)
-                                && !condition.matches(1.0)
-                        })
-                })
-                .map(|transition| transition.exit_time)
-        })?;
+        let load_full_exit = |name| {
+            raw.animator.as_ref()?.layers.iter().find_map(|layer| {
+                let from = layer.states.iter().find(|state| state.name == name)?;
+                let end = layer
+                    .states
+                    .iter()
+                    .find(|state| state.name == "DBB_reloadEnd")?;
+                from.transitions
+                    .iter()
+                    .find(|transition| {
+                        transition.destination_state == Some(end.index)
+                            && transition.has_exit_time
+                            && (0.0..=1.0).contains(&transition.exit_time)
+                            && transition.conditions.iter().any(|condition| {
+                                condition.param == "LoadableAmmo"
+                                    && condition.matches(0.0)
+                                    && !condition.matches(1.0)
+                            })
+                    })
+                    .map(|transition| transition.exit_time)
+            })
+        };
         let unload_exit = |from: &str, to: &str, require_empty: bool| {
             raw.animator.as_ref()?.layers.iter().find_map(|layer| {
                 let from = layer.states.iter().find(|state| state.name == from)?;
@@ -268,7 +270,8 @@ impl Template {
             reload_start: by_name("DBB_reloadStart")?,
             load_one: by_name("DBB_loadOne")?,
             load_two: by_name("DBB_loadTwo")?,
-            load_two_full_exit,
+            load_one_full_exit: load_full_exit("DBB_loadOne").unwrap_or(1.0),
+            load_two_full_exit: load_full_exit("DBB_loadTwo")?,
             reload_end: by_name("DBB_reloadEnd")?,
             reload_pickup,
             unload_start: by_name("DBB_unload_start")?,
@@ -279,6 +282,7 @@ impl Template {
             audio,
             shot_clips,
             dry_fire_clip,
+            shell_clutter: shell_clutter_targets(raw, action).unwrap_or_default(),
         })
     }
 
@@ -368,12 +372,41 @@ impl Template {
     }
 }
 
+/// Old exports have no projection. Leave their ammo behavior intact without
+/// inventing an RPC target from the presence of a ClutterDroppingModule.
+fn shell_clutter_targets(raw: &RawFirearm, action: usize) -> Option<Vec<Vec<u8>>> {
+    let a = &raw.subcomponents.get(action)?.fields;
+    let barrels = usize::try_from(a["_numberOfBarrels"].as_i64()?).ok()?;
+    let slots = a["server_shell_clutter"].as_array()?;
+    if slots.len() != barrels {
+        return None;
+    }
+    slots
+        .iter()
+        .map(|slot| {
+            slot.as_array()?
+                .iter()
+                .map(|target| {
+                    let id = u8::try_from(target.as_u64()?).ok()?;
+                    raw.subcomponents
+                        .get(usize::from(id))?
+                        .script
+                        .ends_with(".ClutterDroppingModule")
+                        .then_some(id)
+                })
+                .collect()
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct State {
     /// `MagazineModule.SyncData`: 0 without a tube magazine, else ammo + 1.
     magazine: i32,
     chambered: i32,
     cocked: i32,
+    /// Spent shells are cosmetic and never counted as tube, chamber or reserve ammo.
+    spent_shells: usize,
     queue: VecDeque<Backtrack>,
     /// `FullAutoRateLimiter _serverQueuedShots` cooldown.
     shot_cooldown: f32,
@@ -404,14 +437,14 @@ struct ReloadJob {
     speed: f32,
     sequence: Sequence,
     next: usize,
-    /// Loop iterations completed (each fires its insertion events once).
-    loops: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
     Start,
-    Loop,
+    LoadOne,
+    LoadTwo,
+    UnloadLoop,
     End,
     ReloadPickup,
 }
@@ -474,7 +507,9 @@ impl State {
     }
 
     fn pump_idle(&self) -> bool {
-        self.pump_remaining <= 0.0 && !self.pump_scheduled && self.pump_job.is_none()
+        // 15.0's IsBusy follows the action timer, not the Handling clip
+        // tail. The tail still runs for audio/visual events.
+        self.pump_remaining <= 0.0 && !self.pump_scheduled
     }
 
     /// The first-draw pump (`DBB_pickup`) chambers the first shells; unlike a mid-fight
@@ -667,8 +702,8 @@ impl State {
                             };
                             job.started = now;
                             job.next = 0;
+                            self.post_cancel_until = now + POST_CANCEL_LIMIT;
                         }
-                        self.post_cancel_until = now + POST_CANCEL_LIMIT;
                         self.late_stop_pending = false;
                     } else if !std::mem::take(&mut self.late_stop_pending) {
                         return Ok(true);
@@ -727,7 +762,6 @@ impl State {
                 speed,
                 sequence,
                 next: 0,
-                loops: 0,
             });
             out.push(Effect::ReloadPhase {
                 phase: 0,
@@ -768,6 +802,17 @@ impl State {
         if self.reload.is_some() && !reload_event {
             return;
         }
+        // Pump invokes the authored callbacks for each fired shell before it
+        // updates the two ammo containers. Do not drop live refunded shells.
+        for slot in tmpl
+            .shell_clutter
+            .iter()
+            .take(std::mem::take(&mut self.spent_shells))
+        {
+            for &sync_id in slot {
+                out.push(Effect::DropMagazineClutter { sync_id });
+            }
+        }
         if self.chambered > 0 {
             bank.add_ammo(tmpl.ammo_type, self.chambered);
             out.push(Effect::AmmoChanged);
@@ -803,7 +848,6 @@ impl State {
             .max(0);
         let mut fired = 0;
         let mut dry_barrels = 0;
-        let chambered_before = self.chambered;
         let mut barrel_ids = Vec::new();
         for _ in 0..shots {
             self.cocked -= 1;
@@ -816,6 +860,7 @@ impl State {
                 }
             } else {
                 self.chambered -= 1;
+                self.spent_shells += 1;
                 barrel_ids.push(self.chambered);
                 if let Some(audio) = &tmpl.audio
                     && !tmpl.shot_clips.is_empty()
@@ -833,6 +878,11 @@ impl State {
                 fired += 1;
             }
         }
+        // Stock PullTrigger can schedule a zero-delay pump even when the
+        // final hammer clicked on an empty chamber; do not strand live tube ammo.
+        if self.cocked <= 0 && self.magazine_ammo() > 0 {
+            self.schedule_pumping(tmpl, table, code, ctx, fired, out);
+        }
         // `ServerResync` after every pull.
         out.push(tmpl.resync_rpc(self.chambered, self.cocked));
         if fired == 0 {
@@ -846,8 +896,8 @@ impl State {
         // `SendRpc(ply != Owner, WriteShots)`: barrel ids high to low.
         let mut w = NetworkWriter::new();
         sub(&mut w, tmpl.action, msg::SHOOT);
-        for id in barrel_ids.iter().rev() {
-            w.write_u8(*id as u8);
+        for id in barrel_ids {
+            w.write_u8(id as u8);
         }
         out.push(Effect::Rpc {
             to: To::AllButOwner,
@@ -886,11 +936,6 @@ impl State {
         }));
         for _ in 0..dry_barrels {
             out.push(Effect::DryFired);
-        }
-        let _ = chambered_before;
-        // `SchedulePumping` when the hammers are spent and the tube still has shells.
-        if self.cocked <= 0 && self.magazine_ammo() > 0 {
-            self.schedule_pumping(tmpl, table, code, ctx, fired, out);
         }
     }
 
@@ -1077,7 +1122,10 @@ impl State {
                     _ => {}
                 }
             }
-            let looped = job.stage == Stage::Loop && job.sequence.loop_clip;
+            let looped = matches!(
+                job.stage,
+                Stage::LoadOne | Stage::LoadTwo | Stage::UnloadLoop
+            ) && job.sequence.loop_clip;
             let stage = job.stage;
             let unloading = job.unloading;
             let exit_time = if unloading && stage == Stage::Start {
@@ -1087,7 +1135,6 @@ impl State {
             };
             let finished = elapsed >= exit_time;
             let was_cancelled = job.cancelled;
-            let loops = job.loops;
             let chambered = self.chambered;
             let tube = self.magazine_ammo();
             let loadable = self.loadable(tmpl, table, code, bank);
@@ -1112,7 +1159,7 @@ impl State {
                     serial,
                     bank,
                     out,
-                    (unloading && stage == Stage::Loop) || stage == Stage::ReloadPickup,
+                    matches!(stage, Stage::UnloadLoop | Stage::ReloadPickup),
                 );
             }
             let chambered = if pumps > 0 { self.chambered } else { chambered };
@@ -1165,13 +1212,17 @@ impl State {
                 job.started = now;
                 continue;
             }
-            // DBB_loadTwo -> DBB_reloadEnd when LoadableAmmo == 0; the Animator's
-            // exit time is extracted from the controller, not inferred from clip length.
+            // The one- and two-shell clips both have an early empty-reserve
+            // exit. If one shell remains, loadTwo switches at its normal
+            // boundary, not halfway through its current sequence.
+            let load_exit = match stage {
+                Stage::LoadOne => Some(tmpl.load_one_full_exit),
+                Stage::LoadTwo => Some(tmpl.load_two_full_exit),
+                _ => None,
+            };
             if looped
-                && !unloading
                 && loadable == 0
-                && job.sequence.length == tmpl.load_two.length
-                && elapsed >= job.sequence.length * tmpl.load_two_full_exit
+                && load_exit.is_some_and(|exit| elapsed >= job.sequence.length * exit)
             {
                 job.stage = Stage::End;
                 job.sequence = tmpl.reload_end.clone();
@@ -1179,43 +1230,22 @@ impl State {
                 job.started = now;
                 continue;
             }
-            if looped && finished {
-                // Restart the loop; the exit conditions decide whether it continues.
-                job.loops += 1;
-                job.started = now;
-                job.next = 0;
-                let continue_loop = if unloading {
-                    // `DBB_unload_loop` exits when the chamber is empty (Pump ran out).
-                    chambered > 0 || tube > 0
+            if finished && (stage == Stage::Start || looped) {
+                let (next_stage, sequence) = if unloading {
+                    if stage == Stage::Start || chambered > 0 || tube > 0 {
+                        (Stage::UnloadLoop, &tmpl.unload_loop)
+                    } else {
+                        (Stage::End, &tmpl.unload_end)
+                    }
+                } else if loadable == 0 {
+                    (Stage::End, &tmpl.reload_end)
+                } else if loadable == 1 || stage == Stage::LoadOne {
+                    (Stage::LoadOne, &tmpl.load_one)
                 } else {
-                    loadable > 0
+                    (Stage::LoadTwo, &tmpl.load_two)
                 };
-                if continue_loop {
-                    continue;
-                }
-                job.stage = Stage::End;
-                job.sequence = if unloading {
-                    tmpl.unload_end.clone()
-                } else {
-                    tmpl.reload_end.clone()
-                };
-                job.next = 0;
-                job.started = now;
-                continue;
-            }
-            if finished && stage == Stage::Start {
-                // The start clip's exit selects the insertion loop.
-                job.stage = Stage::Loop;
-                job.sequence = if unloading {
-                    tmpl.unload_loop.clone()
-                } else if loadable > 1 {
-                    tmpl.load_two.clone()
-                } else if loadable == 1 {
-                    tmpl.load_one.clone()
-                } else {
-                    job.stage = Stage::End;
-                    tmpl.reload_end.clone()
-                };
+                job.stage = next_stage;
+                job.sequence = sequence.clone();
                 job.next = 0;
                 job.started = now;
                 continue;
@@ -1234,19 +1264,6 @@ impl State {
                     self.schedule_pumping(tmpl, table, code, ctx, 0, out);
                 }
                 return;
-            }
-            // `DBB_loadTwo` drops to `DBB_loadOne` when one shell remains.
-            if stage == Stage::Loop
-                && !unloading
-                && job.sequence.loop_clip
-                && loadable == 1
-                && loops > 0
-                && job.sequence.length != tmpl.load_one.length
-            {
-                job.sequence = tmpl.load_one.clone();
-                job.next = 0;
-                job.started = now;
-                continue;
             }
             return;
         }
@@ -1283,6 +1300,372 @@ mod tests {
         fn add_ammo(&mut self, _: i32, _: i32) {
             panic!("stopping an animation must not change reserve ammo");
         }
+    }
+
+    struct Reserve(i32);
+    impl AmmoBank for Reserve {
+        fn ammo(&self, _: i32) -> u16 {
+            self.0 as u16
+        }
+        fn add_ammo(&mut self, _: i32, delta: i32) {
+            self.0 += delta;
+            assert!(self.0 >= 0);
+        }
+    }
+
+    fn reload_command(
+        state: &mut State,
+        template: &Template,
+        now: f64,
+        bank: &mut Reserve,
+    ) -> Vec<Effect> {
+        let mut out = Vec::new();
+        assert!(
+            state
+                .on_command(
+                    template,
+                    &AttachmentTable::default(),
+                    &inaccuracy::Template::default(),
+                    &mut inaccuracy::State::default(),
+                    &audio_penalty::Template::default(),
+                    &mut audio_penalty::State,
+                    1,
+                    crate::inventory::item::GUN_SHOTGUN,
+                    0,
+                    template.reloader,
+                    &mut NetworkReader::new(&[reloader::RELOAD]),
+                    bank,
+                    &OwnerContext::default(),
+                    now,
+                    &mut out,
+                )
+                .unwrap()
+        );
+        out
+    }
+
+    #[test]
+    fn shotgun_rapid_reload_opens_at_pump_timer_not_animation_tail() {
+        let template = Template {
+            reloader: 7,
+            capacity: 6,
+            ..Template::default()
+        };
+        let mut s = State {
+            magazine: 3,
+            chambered: 2,
+            cocked: 2,
+            pump_remaining: 0.001,
+            pump_job: Some(Job {
+                kind: JobKind::Chamber,
+                started: 0.0,
+                speed: 1.0,
+                rate_parameter: RateParameter::Constant,
+                sequence: Sequence {
+                    length: 0.5333,
+                    ..Sequence::default()
+                },
+                next: 0,
+                chamber_after: false,
+            }),
+            ..State::default()
+        };
+        let mut bank = Reserve(3);
+        let early = reload_command(&mut s, &template, 0.399, &mut bank);
+        assert!(early.iter().any(|e| matches!(e, Effect::Rpc { to: To::Owner, payload } if payload == &[7, reloader::REQUEST_REJECTED])));
+        assert!(s.reload.is_none());
+
+        s.pump_remaining = 0.0;
+        let admitted = reload_command(&mut s, &template, 0.401, &mut bank);
+        assert!(admitted.iter().any(|e| matches!(
+            e,
+            Effect::ReloadPhase {
+                phase: 0,
+                unloading: false
+            }
+        )));
+        assert_eq!(s.reload.as_ref().unwrap().started, 0.401);
+        let retry = reload_command(&mut s, &template, 0.402, &mut bank);
+        assert!(
+            matches!(retry.as_slice(), [Effect::Rpc { to: To::Owner, payload }] if payload == &[7, reloader::REQUEST_REJECTED])
+        );
+        assert_eq!(s.reload.as_ref().unwrap().started, 0.401);
+        assert_eq!((s.chambered, s.magazine_ammo(), bank.0), (2, 2, 3));
+    }
+
+    fn pull(state: &mut State, tmpl: &Template, out: &mut Vec<Effect>) {
+        use crate::waypoints::RelativePosition;
+        state.pull_trigger(
+            tmpl,
+            &AttachmentTable::default(),
+            &inaccuracy::Template::default(),
+            &mut inaccuracy::State::default(),
+            1,
+            crate::inventory::item::GUN_SHOTGUN,
+            0,
+            &OwnerContext::default(),
+            Backtrack {
+                owner_position: RelativePosition::NONE,
+                owner_rotation: [0.0, 0.0, 0.0, 1.0],
+                target: 0,
+                target_position: RelativePosition::NONE,
+                created: 0.0,
+            },
+            out,
+        );
+    }
+
+    #[test]
+    fn shotgun_final_dry_hammer_schedules_zero_delay_pump_without_shell_clutter() {
+        let tmpl = Template {
+            action: 2,
+            barrels: 2,
+            shots_per_pull: 1,
+            shell_clutter: vec![vec![6], vec![6]],
+            ..Template::default()
+        };
+        let mut s = State {
+            magazine: 3,
+            cocked: 1,
+            ..State::default()
+        };
+        let mut out = Vec::new();
+        pull(&mut s, &tmpl, &mut out);
+        assert!(s.pump_scheduled);
+        assert_eq!(s.pump_delay, 0.0);
+        assert!(
+            matches!(out.first(), Some(Effect::Rpc { to: To::All, payload }) if payload == &[2, msg::SCHEDULE_PUMP, 0])
+        );
+        assert!(!out.iter().any(|e| matches!(e, Effect::Shot(_))));
+        assert_eq!(s.spent_shells, 0);
+        out.clear();
+        s.pump(&tmpl, 1, &mut EmptyReserve, &mut out, false);
+        assert_eq!((s.chambered, s.magazine_ammo()), (2, 0));
+        assert!(
+            !out.iter()
+                .any(|e| matches!(e, Effect::DropMagazineClutter { .. }))
+        );
+    }
+
+    #[test]
+    fn shotgun_pump_emits_only_spent_shells_before_chamber_and_tube_sync() {
+        let tmpl = Template {
+            action: 2,
+            magazine: 11,
+            barrels: 2,
+            shots_per_pull: 1,
+            shell_clutter: vec![vec![6], vec![6]],
+            ..Template::default()
+        };
+        for fired in [1, 2] {
+            let mut s = State {
+                magazine: 5,
+                chambered: 2,
+                cocked: 2,
+                ..State::default()
+            };
+            let mut bank = Reserve(0);
+            let mut out = Vec::new();
+            for _ in 0..fired {
+                pull(&mut s, &tmpl, &mut out);
+            }
+            assert_eq!(s.spent_shells, fired as usize);
+            assert!(
+                !out.iter()
+                    .any(|e| matches!(e, Effect::DropMagazineClutter { .. }))
+            );
+            out.clear();
+            s.pump(&tmpl, 1, &mut bank, &mut out, false);
+            let count = out
+                .iter()
+                .take_while(|e| matches!(e, Effect::DropMagazineClutter { sync_id: 6 }))
+                .count();
+            assert_eq!(count, fired as usize);
+            assert_eq!((s.chambered, s.magazine_ammo(), bank.0), (2, 2, 2 - fired));
+            assert_eq!(s.spent_shells, 0);
+            assert!(matches!(out.last_chunk::<2>().unwrap(), [
+                Effect::Rpc { payload: chamber, .. },
+                Effect::Rpc { payload: tube, .. }
+            ] if chamber == &[2, msg::RESYNC_ONE, 2, 2] && tube.first() == Some(&11)));
+            out.clear();
+            s.pump(&tmpl, 1, &mut bank, &mut out, false);
+            assert!(
+                !out.iter()
+                    .any(|e| matches!(e, Effect::DropMagazineClutter { .. }))
+            );
+        }
+    }
+
+    #[test]
+    fn shotgun_two_barrel_animation_rpc_is_high_to_low() {
+        let tmpl = Template {
+            action: 2,
+            barrels: 2,
+            shots_per_pull: 2,
+            ..Template::default()
+        };
+        let mut s = State {
+            chambered: 2,
+            cocked: 2,
+            ..State::default()
+        };
+        let mut out = Vec::new();
+        pull(&mut s, &tmpl, &mut out);
+        assert!(out.iter().any(|e| matches!(e, Effect::Rpc { to: To::AllButOwner, payload } if payload == &[2, msg::SHOOT, 1, 0])));
+        assert!(
+            out.iter()
+                .any(|e| matches!(e, Effect::Shot(shot) if shot.bullets == 2))
+        );
+        assert_eq!((s.chambered, s.cocked, s.spent_shells), (0, 0, 2));
+    }
+
+    #[test]
+    #[ignore = "requires the privately extracted PB2 shotgun shell projection"]
+    fn shotgun_admitted_pb2_projection_parses_and_emits_shell_clutter() {
+        let path = std::env::var_os("SLRUSTED_PB2_SHOTGUN_ITEMS")
+            .expect("set SLRUSTED_PB2_SHOTGUN_ITEMS to the hash-verified overlay");
+        let fixture: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let item = fixture["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["prefab"] == "GunShotgun")
+            .unwrap();
+        let raw: RawFirearm = serde_json::from_value(item["firearm"].clone()).unwrap();
+        let tmpl = Template::parse(crate::inventory::item::GUN_SHOTGUN, &raw, &item["fields"])
+            .expect("admitted PB2 shotgun template");
+        assert_eq!(tmpl.shell_clutter, vec![vec![6], vec![6]]);
+        assert!((tmpl.load_one_full_exit - 0.8).abs() < 1e-6);
+        assert!((tmpl.load_two_full_exit - 0.8).abs() < 1e-6);
+        let mut s = State {
+            magazine: 5,
+            chambered: 2,
+            cocked: 2,
+            ..State::default()
+        };
+        let mut out = Vec::new();
+        pull(&mut s, &tmpl, &mut out);
+        pull(&mut s, &tmpl, &mut out);
+        assert_eq!(s.spent_shells, 2);
+        out.clear();
+        s.pump(&tmpl, 1, &mut EmptyReserve, &mut out, false);
+        assert!(matches!(
+            &out[..2],
+            [
+                Effect::DropMagazineClutter { sync_id: 6 },
+                Effect::DropMagazineClutter { sync_id: 6 },
+            ]
+        ));
+        assert_eq!((s.chambered, s.magazine_ammo()), (2, 2));
+    }
+
+    fn load_template() -> Template {
+        Template {
+            reloader: 7,
+            capacity: 10,
+            load_one: Sequence {
+                events: vec![(0.55, Op::LoadAmmo(1))],
+                length: 1.0,
+                loop_clip: true,
+            },
+            load_two: Sequence {
+                events: vec![(0.35, Op::LoadAmmo(1)), (0.65, Op::LoadAmmo(1))],
+                length: 1.0,
+                loop_clip: true,
+            },
+            load_one_full_exit: 0.8,
+            load_two_full_exit: 0.8,
+            reload_end: Sequence {
+                length: 0.4,
+                ..Sequence::default()
+            },
+            ..Template::default()
+        }
+    }
+
+    fn begin_load(tmpl: &Template, stage: Stage) -> State {
+        State {
+            magazine: 1,
+            chambered: 2,
+            reload: Some(ReloadJob {
+                unloading: false,
+                cancelled: false,
+                stage,
+                started: 0.0,
+                speed: 1.0,
+                sequence: if stage == Stage::LoadOne {
+                    tmpl.load_one.clone()
+                } else {
+                    tmpl.load_two.clone()
+                },
+                next: 0,
+            }),
+            ..State::default()
+        }
+    }
+
+    fn advance(s: &mut State, tmpl: &Template, now: f64, bank: &mut Reserve) {
+        s.update_reload(
+            tmpl,
+            &AttachmentTable::default(),
+            1,
+            0,
+            bank,
+            &OwnerContext::default(),
+            now,
+            &mut Vec::new(),
+        );
+    }
+
+    #[test]
+    fn shotgun_one_shell_uses_authored_early_exit() {
+        let tmpl = load_template();
+        let mut s = begin_load(&tmpl, Stage::LoadOne);
+        let mut bank = Reserve(1);
+        advance(&mut s, &tmpl, 0.79, &mut bank);
+        assert_eq!(s.reload.as_ref().unwrap().stage, Stage::LoadOne);
+        assert_eq!((s.magazine_ammo(), bank.0), (1, 0));
+        advance(&mut s, &tmpl, 0.81, &mut bank);
+        assert_eq!(s.reload.as_ref().unwrap().stage, Stage::End);
+    }
+
+    #[test]
+    fn shotgun_two_shell_finishes_current_clip_before_switching_to_one() {
+        let tmpl = load_template();
+        // Five shells require two complete double insertions and one single.
+        let mut s = begin_load(&tmpl, Stage::LoadTwo);
+        let mut bank = Reserve(5);
+        for now in [0.36, 0.66, 1.0, 1.36, 1.66, 1.99] {
+            advance(&mut s, &tmpl, now, &mut bank);
+        }
+        assert_eq!((s.magazine_ammo(), bank.0), (4, 1));
+        assert_eq!(s.reload.as_ref().unwrap().stage, Stage::LoadTwo);
+        advance(&mut s, &tmpl, 2.0, &mut bank);
+        assert_eq!(s.reload.as_ref().unwrap().stage, Stage::LoadOne);
+        advance(&mut s, &tmpl, 2.56, &mut bank);
+        assert_eq!((s.magazine_ammo(), bank.0), (5, 0));
+    }
+
+    #[test]
+    fn shotgun_shell_metadata_requires_all_slots_and_a_clutter_target() {
+        use serde_json::json;
+        let raw: RawFirearm = serde_json::from_value(json!({"subcomponents": [
+            {"script":"InventorySystem.Items.Firearms.Modules.PumpActionModule","fields":{
+                "_numberOfBarrels":2, "server_shell_clutter":[[1],[1]]
+            }},
+            {"script":"InventorySystem.Items.Firearms.Modules.ClutterDroppingModule","fields":{}},
+            {"script":"InventorySystem.Items.Firearms.Modules.MagazineModule","fields":{}}
+        ]}))
+        .unwrap();
+        assert_eq!(shell_clutter_targets(&raw, 0), Some(vec![vec![1], vec![1]]));
+        let mut raw = raw;
+        raw.subcomponents[0].fields["server_shell_clutter"] = json!([[1], [2]]);
+        assert_eq!(shell_clutter_targets(&raw, 0), None);
+        raw.subcomponents[0].fields["server_shell_clutter"] = json!([[1]]);
+        assert_eq!(shell_clutter_targets(&raw, 0), None);
+        raw.subcomponents[0].fields["server_shell_clutter"] = serde_json::Value::Null;
+        assert_eq!(shell_clutter_targets(&raw, 0), None);
     }
 
     #[test]
@@ -1331,7 +1714,6 @@ mod tests {
                     ..Sequence::default()
                 },
                 next: 0,
-                loops: 0,
             }),
             ..State::default()
         };
