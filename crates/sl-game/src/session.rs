@@ -173,6 +173,25 @@ fn rebase_chamber_history(
     }
 }
 
+/// FirstPersonMovementModule.OnWaypointMoved also rotates the dummy's world-space
+/// MouseLook. A dummy has no local client updating that view; its FPC rotation stays
+/// relative to the chamber while its operator movement/look uses the world yaw here.
+fn carry_chamber_passenger(
+    role: &mut PlayerRole,
+    conn: ConnectionId,
+    delta_rotation: [f32; 4],
+    transform: impl Fn(Vec3) -> Vec3,
+) {
+    role.position = transform(role.position);
+    // Players::spawn_dummy allocates negative connection IDs, below the dedicated host.
+    if conn < HOST_CONNECTION {
+        role.yaw = (role.yaw + crate::geometry::yaw_of(delta_rotation)).rem_euclid(360.0);
+    }
+}
+
+#[cfg(test)]
+mod kinematic_parity_tests;
+
 #[cfg(test)]
 mod elevator_history_tests {
     use super::*;
@@ -1582,6 +1601,8 @@ impl Session {
         }
         self.admin_toys.attach_physics(&mut physics, world);
         self.elevators.bind_gate_b_colliders(&physics);
+        // Applied door state belongs to this collision world, just like chamber and locker state.
+        self.door_states.clear();
         self.chamber_states.clear();
         self.locker_states.clear();
         self.lockers.refresh_physics();
@@ -1744,8 +1765,8 @@ impl Session {
                     continue;
                 };
                 let previous = role.position;
-                let position = transform(previous);
-                role.position = position;
+                carry_chamber_passenger(role, conn, delta_rotation, transform);
+                let position = role.position;
                 if elevator_trace() {
                     eprintln!(
                         "elevator trace group={} chamber={} passenger={} from={previous:?} \
