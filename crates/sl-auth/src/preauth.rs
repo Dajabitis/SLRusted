@@ -126,6 +126,7 @@ pub struct PreauthConfig {
     pub challenge_window: Duration,
     pub challenge_clean_period: Duration,
     pub rejection_threshold: u32,
+    /// Maximum challenges issued per ten-second window. Zero disables this quota.
     pub issued_threshold: u32,
     /// `connections_delay_time` (seconds), sent with `Delay` rejections.
     pub delay_time: u8,
@@ -258,11 +259,19 @@ impl Decision {
     }
 }
 
-/// Expiration, flags, country and signature of a preauthentication token.
-type TokenFields = (i64, u8, String, Vec<u8>);
+struct JoinToken {
+    user_id: String,
+    expiration: i64,
+    flags: u8,
+    country: String,
+    signature: Vec<u8>,
+}
+
+type ChallengeKey = (IpAddr, IpAddr, i32);
 
 struct Challenge {
     valid_response: Vec<u8>,
+    user_id: Option<String>,
     added: Instant,
 }
 
@@ -277,14 +286,13 @@ pub struct Preauth {
     pub metrics: Option<std::sync::Arc<sl_metrics::Metrics>>,
     /// Pending Central Server verification: (challenge, response).
     pub verification: Option<(String, String)>,
-    challenges: HashMap<String, Challenge>,
+    challenges: HashMap<ChallengeKey, Challenge>,
     ip_rate_limit: HashSet<IpAddr>,
+    verification_rate_limit: HashSet<IpAddr>,
     user_rate_limit: HashSet<String>,
     rejected: u32,
     suppress_rejections: bool,
     challenges_issued: u32,
-    suppress_issued: bool,
-    pre_verify_signatures: bool,
     last_preauth_speed_ms: i64,
     delay_volume: u8,
     timers: Timers,
@@ -310,20 +318,19 @@ impl Preauth {
             verification: None,
             challenges: HashMap::new(),
             ip_rate_limit: HashSet::new(),
+            verification_rate_limit: HashSet::new(),
             user_rate_limit: HashSet::new(),
             rejected: 0,
             suppress_rejections: false,
             challenges_issued: 0,
-            suppress_issued: false,
-            pre_verify_signatures: false,
-            last_preauth_speed_ms: 1000,
+            last_preauth_speed_ms: 1,
             delay_volume: 0,
             timers: Timers::default(),
         }
     }
 
     fn count_rejection(&mut self) {
-        self.rejected += 1;
+        self.rejected = self.rejected.saturating_add(1);
         if self.rejected > self.config.rejection_threshold {
             self.suppress_rejections = true;
         }
@@ -350,6 +357,7 @@ impl Preauth {
         if t.ip >= self.config.ip_rate_limit_window.max(Duration::from_secs(1)) {
             t.ip = Duration::ZERO;
             self.ip_rate_limit.clear();
+            self.verification_rate_limit.clear();
         }
         if t.user >= self.config.user_rate_limit_window {
             t.user = Duration::ZERO;
@@ -365,13 +373,9 @@ impl Preauth {
                 self.suppress_rejections = false;
             }
             self.rejected = 0;
-            self.pre_verify_signatures = true;
         }
-        if t.issued > Duration::from_secs(10) {
+        if t.issued >= Duration::from_secs(10) {
             t.issued = Duration::ZERO;
-            if self.suppress_issued && self.challenges_issued <= self.config.issued_threshold {
-                self.suppress_issued = false;
-            }
             self.challenges_issued = 0;
         }
         if t.challenges >= self.config.challenge_clean_period {
@@ -429,7 +433,12 @@ impl Preauth {
             Some(t) if t < 2 => t,
             _ => return Ok(Decision::reject(RejectionReason::InvalidToken, true)),
         };
+        let peer_ip = from.ip().to_canonical();
         if client_type == 1 {
+            if self.config.ip_rate_limiting && !self.verification_rate_limit.insert(peer_ip) {
+                self.count_rejection();
+                return Ok(Decision::reject(RejectionReason::RateLimit, true));
+            }
             return self.verification_check(r);
         }
 
@@ -464,25 +473,86 @@ impl Preauth {
         }
         let challenge_id = challenge_id.unwrap();
 
-        if self.config.use_challenge {
-            let response = response.filter(|r| !r.is_empty());
-            match (challenge_id, response) {
-                (id, Some(response)) if id != 0 => {
-                    let key = format!("{}-{}", from.ip(), id);
-                    let Some(challenge) = self.challenges.get(&key) else {
-                        self.count_rejection();
-                        return Ok(Decision::reject(RejectionReason::InvalidChallengeKey, true));
-                    };
-                    if response != challenge.valid_response {
-                        self.count_rejection();
-                        return Ok(Decision::reject(RejectionReason::InvalidChallenge, true));
-                    }
-                    self.challenges.remove(&key);
+        let response = response.filter(|response| !response.is_empty());
+        let answering = self.config.use_challenge && challenge_id != 0 && response.is_some();
+        let using_proxy =
+            self.config.online_mode
+                && self.config.trusted_proxies.as_ref().is_some_and(|proxies| {
+                    proxies.contains(&from.ip()) || proxies.contains(&peer_ip)
+                });
+        if !answering
+            && !using_proxy
+            && let Some(decision) = self.check_ip_rate_limit(peer_ip)
+        {
+            return Ok(decision);
+        }
+
+        let position = r.position();
+        let issuing = self.config.use_challenge && !answering;
+        let token = if self.config.online_mode {
+            let user_id = r
+                .try_get_string()?
+                .filter(|id| !id.is_empty() && (!issuing || id.contains('@')));
+            let Some(user_id) = user_id else {
+                if issuing {
+                    return Ok(self.invalid_challenge_token());
                 }
-                _ => return self.issue_challenge(from, r, pending_requests),
+                return Ok(Decision::reject(
+                    RejectionReason::AuthenticationRequired,
+                    true,
+                ));
+            };
+            Some(JoinToken {
+                user_id,
+                expiration: r.get_i64()?,
+                flags: r.get_u8()?,
+                country: r.try_get_string()?.ok_or(Malformed)?,
+                signature: r.get_bytes_with_length()?,
+            })
+        } else {
+            None
+        };
+        let forwarded = if using_proxy {
+            Some(
+                r.get_string()?
+                    .parse::<IpAddr>()
+                    .map_err(|_| Malformed)?
+                    .to_canonical(),
+            )
+        } else {
+            None
+        };
+        let effective_ip = forwarded.unwrap_or(peer_ip);
+        if !answering
+            && using_proxy
+            && let Some(decision) = self.check_ip_rate_limit(effective_ip)
+        {
+            return Ok(decision);
+        }
+
+        if self.config.use_challenge {
+            if let Some(response) = response.filter(|_| answering) {
+                let key = (peer_ip, effective_ip, challenge_id);
+                let Some(challenge) = self.challenges.get(&key) else {
+                    self.count_rejection();
+                    return Ok(Decision::reject(RejectionReason::InvalidChallengeKey, true));
+                };
+                if response != challenge.valid_response
+                    || challenge.user_id.as_deref() != token.as_ref().map(|t| t.user_id.as_str())
+                {
+                    self.count_rejection();
+                    return Ok(Decision::reject(RejectionReason::InvalidChallenge, true));
+                }
+                self.challenges.remove(&key);
+            } else {
+                return Ok(self.issue_challenge(
+                    peer_ip,
+                    effective_ip,
+                    token.as_ref(),
+                    pending_requests,
+                    now_unix,
+                ));
             }
-        } else if let Some(d) = self.check_ip_rate_limit(from) {
-            return Ok(d);
         }
 
         if self.delay_connections {
@@ -497,54 +567,20 @@ impl Preauth {
             });
         }
 
-        let position = r.position();
-        if !self.config.online_mode {
+        let Some(token) = token else {
             return Ok(self.offline(from, position, server));
-        }
-
-        let user_id = match r.try_get_string()? {
-            Some(id) if !id.is_empty() => id,
-            _ => {
-                return Ok(Decision::reject(
-                    RejectionReason::AuthenticationRequired,
-                    true,
-                ));
-            }
         };
-        let token = (|| -> Result<Option<TokenFields>, Malformed> {
-            let Some(expiration) = r.try_get_i64() else {
-                return Ok(None);
-            };
-            let Some(flags) = r.try_get_u8() else {
-                return Ok(None);
-            };
-            let Some(country) = r.try_get_string()? else {
-                return Ok(None);
-            };
-            let Some(signature) = r.try_get_bytes_with_length() else {
-                return Ok(None);
-            };
-            Ok(Some((expiration, flags, country, signature)))
-        })()?;
-        let Some((expiration, flags, country, signature)) = token else {
-            return Ok(Decision::reject(RejectionReason::Error, true));
-        };
-        let real_ip = match &self.config.trusted_proxies {
-            Some(proxies) if proxies.contains(&from.ip()) => r.try_get_string()?,
-            _ => None,
-        };
-        let ip = real_ip.clone().unwrap_or_else(|| from.ip().to_string());
-
-        // Token checks: signature, expiry.
-        let signed = format!("{user_id};{flags};{country};{expiration}");
-        if !self
-            .central_key
-            .as_ref()
-            .is_some_and(|k| k.verify(&signed, &signature))
-        {
+        if !self.valid_join_signature(&token) {
             self.count_rejection();
             return Ok(Decision::reject(RejectionReason::InvalidToken, true));
         }
+        let JoinToken {
+            user_id,
+            expiration,
+            flags,
+            country,
+            signature,
+        } = token;
         if now_unix > expiration {
             self.count_rejection();
             return Ok(Decision::reject(RejectionReason::ExpiredAuth, true));
@@ -552,6 +588,8 @@ impl Preauth {
         if !self.config.use_challenge && !self.user_rate_limit_ok(&user_id) {
             return Ok(Decision::reject(RejectionReason::RateLimit, true));
         }
+        let ip = effective_ip.to_string();
+        let real_ip = forwarded.map(|address| address.to_string());
         let has = |f: u8| flags & f != 0;
         if !has(flags::IGNORE_BANS) || !self.config.verified {
             let (user_ban, ip_ban) = server
@@ -633,91 +671,79 @@ impl Preauth {
     }
 
     /// First request without a challenge answer: check the token cheaply, then hand out a challenge.
+    fn valid_join_signature(&self, token: &JoinToken) -> bool {
+        let signed = format!(
+            "{};{};{};{}",
+            token.user_id, token.flags, token.country, token.expiration
+        );
+        self.central_key
+            .as_ref()
+            .is_some_and(|key| key.verify(&signed, &token.signature))
+    }
+
+    fn invalid_challenge_token(&mut self) -> Decision {
+        self.count_rejection();
+        if self.suppress_rejections {
+            Decision::Ignore
+        } else {
+            Decision::reject(RejectionReason::InvalidToken, true)
+        }
+    }
+
     fn issue_challenge(
         &mut self,
-        from: SocketAddr,
-        r: &mut DataReader,
+        peer_ip: IpAddr,
+        effective_ip: IpAddr,
+        token: Option<&JoinToken>,
         pending_requests: usize,
-    ) -> Result<Decision, Malformed> {
-        if self.config.online_mode {
-            let user_id = r.try_get_string()?.filter(|id| id.contains('@'));
-            let Some(user_id) = user_id else {
-                self.count_rejection();
-                return Ok(if self.suppress_rejections {
-                    Decision::Ignore
-                } else {
-                    Decision::reject(RejectionReason::InvalidToken, true)
-                });
-            };
-            // The game reads these with throwing getters.
-            let expiration = r.get_i64()?;
-            let flags = r.get_u8()?;
-            let country = r.get_string()?;
-            let signature = r.get_bytes_with_length()?;
-            let overloaded = pending_requests as i64
-                >= self.config.reconnect_delay_ms / self.last_preauth_speed_ms;
-            let mut valid = false;
-            if !overloaded || self.pre_verify_signatures {
-                let started = Instant::now();
-                let signed = format!("{user_id};{flags};{country};{expiration}");
-                valid = self
-                    .central_key
-                    .as_ref()
-                    .is_some_and(|k| k.verify(&signed, &signature));
-                self.last_preauth_speed_ms = (started.elapsed().as_millis() as i64).max(1);
-                if overloaded {
-                    self.pre_verify_signatures = false;
-                }
-            }
-            if !overloaded && !valid {
-                self.count_rejection();
-                return Ok(if self.suppress_rejections {
-                    Decision::Ignore
-                } else {
-                    Decision::reject(RejectionReason::InvalidToken, true)
-                });
-            }
-            if !overloaded && !self.user_rate_limit_ok(&user_id) {
-                return Ok(Decision::reject(RejectionReason::RateLimit, true));
-            }
+        now_unix: i64,
+    ) -> Decision {
+        if self.challenges.len() >= self.config.max_challenges
+            || (self.config.issued_threshold != 0
+                && self.challenges_issued >= self.config.issued_threshold)
+        {
+            return Decision::reject(RejectionReason::RateLimit, true);
         }
-        if let Some(d) = self.check_ip_rate_limit(from) {
-            return Ok(d);
-        }
-        if self.challenges.len() >= self.config.max_challenges {
-            // A challenge flood beyond any legitimate join burst: refuse instead of growing
-            // the map without bound. The sender retries after reconnect_delay.
-            if let Some(m) = &self.metrics {
-                m.preauth_rejected.inc();
+        if let Some(token) = token {
+            let pending_limit =
+                (self.config.reconnect_delay_ms / self.last_preauth_speed_ms).max(1) as usize;
+            if pending_requests >= pending_limit {
+                return Decision::reject(RejectionReason::RateLimit, true);
             }
-            return Ok(Decision::Ignore);
+            let started = Instant::now();
+            let valid = self.valid_join_signature(token);
+            self.last_preauth_speed_ms = (started.elapsed().as_millis() as i64).max(1);
+            if !valid {
+                return self.invalid_challenge_token();
+            }
+            if now_unix > token.expiration {
+                self.count_rejection();
+                return Decision::reject(RejectionReason::ExpiredAuth, true);
+            }
+            if !self.user_rate_limit_ok(&token.user_id) {
+                return Decision::reject(RejectionReason::RateLimit, true);
+            }
         }
 
         let mut rng = rand::thread_rng();
-        let mut id = 0;
-        let mut key = String::new();
+        let mut key = (peer_ip, effective_ip, 0);
         for attempt in 0..3 {
             // RandomGenerator.GetInt32: any int but 0 (0 means "no challenge").
-            id = rng.next_u32() as i32;
-            if id == 0 {
-                id = 1;
-            }
-            key = format!("{}-{}", from.ip(), id);
+            let id = rng.next_u32() as i32;
+            key.2 = if id == 0 { 1 } else { id };
             if !self.challenges.contains_key(&key) {
                 break;
             }
             if attempt == 2 {
-                return Ok(Decision::reject(RejectionReason::Error, true));
+                return Decision::reject(RejectionReason::Error, true);
             }
         }
+        let id = key.2;
         let base = self.config.challenge_base_length as usize;
         let secret = self.config.challenge_secret_length as usize;
         let mut bytes = vec![0u8; base + secret];
         rand::rngs::OsRng.fill_bytes(&mut bytes);
-        self.challenges_issued += 1;
-        if self.challenges_issued > self.config.issued_threshold {
-            self.suppress_issued = true;
-        }
+        self.challenges_issued = self.challenges_issued.saturating_add(1);
         let mut w = DataWriter::new();
         w.put_u8(RejectionReason::Challenge as u8)
             .put_u8(self.config.challenge_mode as u8)
@@ -742,13 +768,14 @@ impl Preauth {
             key,
             Challenge {
                 valid_response,
+                user_id: token.map(|token| token.user_id.clone()),
                 added: Instant::now(),
             },
         );
-        Ok(Decision::Reject {
+        Decision::Reject {
             data: w.into_bytes(),
             force: true,
-        })
+        }
     }
 
     /// Offline mode: no tokens, only ip bans and slots.
@@ -783,11 +810,11 @@ impl Preauth {
         })
     }
 
-    fn check_ip_rate_limit(&mut self, from: SocketAddr) -> Option<Decision> {
+    fn check_ip_rate_limit(&mut self, address: IpAddr) -> Option<Decision> {
         if !self.config.ip_rate_limiting {
             return None;
         }
-        if !self.ip_rate_limit.insert(from.ip()) {
+        if !self.ip_rate_limit.insert(address) {
             self.count_rejection();
             return Some(Decision::reject(RejectionReason::RateLimit, true));
         }
