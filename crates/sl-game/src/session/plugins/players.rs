@@ -329,16 +329,6 @@ impl Session {
         self.plugin_players.ghosts.contains(&conn)
     }
 
-    /// Every `(receiver, target)` pair of a ghost.
-    pub(in crate::session) fn add_ghost_pairs(
-        &self,
-        hidden: &mut HashSet<(ConnectionId, ConnectionId)>,
-    ) {
-        for &ghost in &self.plugin_players.ghosts {
-            hidden.extend(self.order.iter().map(|&receiver| (receiver, ghost)));
-        }
-    }
-
     /// `GameConsoleTransmission.SendToClient`, sent by the caller of [`Self::take_plugin_console`].
     pub fn plugin_console(&mut self, conn: ConnectionId, text: String, color: String) {
         self.plugin_players.console.push((conn, text, color));

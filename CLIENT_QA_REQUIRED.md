@@ -1,5 +1,17 @@
 # Original-client acceptance
 
+## Players out of sight · works in game, as reported by the owner on 31 December 2026
+
+Two players, and a third who watches.
+
+1. Walk away from each other and back, inside and on the surface: the other one never appears out of
+   nowhere or stands frozen where they were last seen.
+2. Ride an elevator from one level to the other, together and one after the other. Meet at the doors.
+3. Put on SCP-268: the other one loses sight of you, and sees you again after it ends.
+4. SCP-096 rages far from its target: it finds it, and does not see who is not a target.
+5. SCP-049 with a zombie, and two other SCPs: teammates keep their outlines from far away.
+6. A spectator, Overwatch and SCP-079 see players on every level. Radio and intercom work between levels.
+
 ## Round restart without the wait · pending (27 December 2026)
 
 1. `roundrestart` in the lobby, during a round and after a round has ended, several times in a row:

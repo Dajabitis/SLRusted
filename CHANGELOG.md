@@ -1,5 +1,11 @@
 # Changelog
 
+## Players out of sight · unpublished, 2026-12-31
+
+- A player is only told the positions of others within 36 m, or 100 m on the surface, as in the game. Everyone was sent everyone, so a wallhack showed the whole facility. This also keeps the levels apart: nobody in Light Containment is told of Heavy Containment, the Entrance Zone or the surface.
+- Whoever wears SCP-268 is not sent to others, except to those with an active SCP-1344.
+- SCPs keep their own rules: teammates with an outline are seen at any distance, an enraged SCP-096 only gets its targets, however far, and is seen as far as it is heard. Spectators, Overwatch and SCP-079 get everyone, as before.
+
 ## Reinstall on a panel keeps the game data · unpublished, 2026-12-31
 
 - **Reinstall** no longer downloads the game and makes `data` again when it is there, also when you uploaded it yourself. It did so after almost every update. It is made anew only when a file is missing or the package is for another build of the game.
