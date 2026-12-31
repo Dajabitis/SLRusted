@@ -2598,6 +2598,85 @@ mod tests {
     }
 
     #[test]
+    fn grounded_walk_keeps_progress_along_rotated_and_segmented_room_walls() {
+        use sl_physics::{Layers, PhysicsWorld, Shape, TriangleMesh, math::Affine};
+        let mut failures = Vec::new();
+        for (yaw, lean, mesh, offset) in [
+            (0.0_f32, 0.0_f32, false, [0.0_f32; 3]),
+            (15.0, 0.0, false, [0.0; 3]), (33.0, 0.0, false, [0.0; 3]),
+            (45.0, 0.0, false, [0.0; 3]), (0.0, 0.0, true, [0.0; 3]),
+            (15.0, 0.0, true, [0.0; 3]), (33.0, 0.0, true, [0.0; 3]),
+            (45.0, 0.0, true, [0.0; 3]),
+            (33.0, 0.0, true, [95.0, -5.0, -120.0]),
+            (33.0, 0.0001, true, [95.0, -5.0, -120.0]),
+            (33.0, 0.02, true, [95.0, -5.0, -120.0]),
+        ] {
+            let (s, c) = yaw.to_radians().sin_cos();
+            let n = [c, 0.0, s];
+            let t = [-s, 0.0, c];
+            let point = |distance: f32, y: f32, along: f32| {
+                [offset[0] + distance * n[0] + along * t[0], offset[1] + y,
+                 offset[2] + distance * n[2] + along * t[2]]
+            };
+            let floor = Affine([
+                [32.0, 0.0, 0.0, offset[0]], [0.0, 0.5, 0.0, offset[1] - 0.25],
+                [0.0, 0.0, 32.0, offset[2]],
+            ]);
+            let (meshes, wall) = if mesh {
+                let mut vertices = Vec::new();
+                let mut indices = Vec::new();
+                for i in -8..8 {
+                    let j = vertices.len() as u32;
+                    let z = i as f32;
+                    vertices.extend([
+                        point(1.5, 0.0, z), point(1.5, 0.0, z + 1.0),
+                        point(1.5 + lean * 3.0, 3.0, z + 1.0), point(1.5 + lean * 3.0, 3.0, z),
+                    ]);
+                    indices.extend([[j, j + 1, j + 2], [j, j + 2, j + 3]]);
+                }
+                (vec![TriangleMesh::new(vertices, indices)], (Shape::Mesh(0), Affine::IDENTITY, 0, false, 0, 0))
+            } else {
+                let center = point(1.6, 1.5, 0.0);
+                (Vec::new(), (Shape::Box, Affine([
+                    [0.2 * c, 0.0, -16.0 * s, center[0]], [0.0, 3.0, 0.0, center[1]],
+                    [0.2 * s, 0.0, 16.0 * c, center[2]],
+                ]), 0, false, 0, 0))
+            };
+            let physics = PhysicsWorld::new(Layers { names: vec!["Player".into()], collision_matrix: vec![1] }, meshes,
+                vec![(Shape::Box, floor, 0, false, 0, 0), wall]);
+            let mut input = MotorSolveInput {
+                position_epoch: 0, player_incarnation: None,
+                start: point(0.0, 0.96, 0.0), target: None,
+                capsule: Capsule { radius: 0.36, height: 1.8, step_offset: 0.22, skin_width: 0.06 },
+                center: 0.0, max_speed: 5.0_f32.sqrt(), jump_speed: 4.9, slope_limit: 45.0,
+                gravity: [0.0, -19.6, 0.0], dt: 1.0 / 60.0, vertical: Vertical::default(),
+                mask: 1, ground_mask: 1, excluded_instances: [u32::MAX; 16],
+            };
+            let local = |p: Vec3, axis: Vec3| dot(sub(p, offset), axis);
+            let mut stagnant = 0;
+            for i in 0..180 {
+                let before = input.start;
+                input.target = Some(if i < 20 { before } else {
+                    [before[0] + (n[0] + 2.0 * t[0]) * input.dt, before[1],
+                     before[2] + (n[2] + 2.0 * t[2]) * input.dt]
+                });
+                let out = solve_motor(&physics, input, |_| {});
+                input.start = out.position;
+                input.vertical = out.vertical;
+                if i >= 20 && local(input.start, t) - local(before, t) < 0.01 { stagnant += 1; }
+            }
+            let along = local(input.start, t);
+            let across = local(input.start, n);
+            let report = format!("yaw={yaw} lean={lean} mesh={mesh} offset={offset:?}: along={along} across={across} y={} stagnant={stagnant}", input.start[1] - offset[1]);
+            eprintln!("{report}");
+            if along < 5.0 || across > 1.5 - 0.36 + lean * 3.0 + 1e-3 || stagnant > 0 || !input.vertical.grounded {
+                failures.push(report);
+            }
+        }
+        assert!(failures.is_empty(), "wall-slide regressions: {failures:#?}");
+    }
+
+    #[test]
     fn steep_continuous_static_faces_stop_at_the_unraised_lower_sphere() {
         use sl_physics::{Layers, PhysicsWorld, Shape, TriangleMesh, math::Affine};
         let (s, c) = 50.0_f32.to_radians().sin_cos();
