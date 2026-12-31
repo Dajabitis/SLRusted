@@ -237,7 +237,7 @@ fn long_overload_never_discards_deferred_steps() {
         u128::from(delivered) + u128::from(metrics.backlog),
         expected_total
     );
-    // `deferred_steps` counts backlog increments. Catch-up may deliver steps deferred in an
+    // `deferred_steps` counts each newly missed deadline. Catch-up may deliver steps deferred in an
     // earlier poll, which lowers the backlog without lowering the cumulative counter.
     assert!(u128::from(metrics.deferred_steps) >= u128::from(metrics.backlog));
     assert!(
