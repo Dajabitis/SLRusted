@@ -603,12 +603,39 @@ impl YamlConfig {
         }
     }
 
+    /// Rejects fields that cannot be represented in a single config record.
+    fn validate_line_fields(fields: &[Option<&str>]) -> io::Result<()> {
+        if fields
+            .iter()
+            .flatten()
+            .any(|field| field.contains(['\r', '\n']))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected single-line config fields",
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_key(key: &str, delimiter: &str) -> io::Result<()> {
+        if key.is_empty() || key.contains(delimiter) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid config key",
+            ));
+        }
+        Ok(())
+    }
+
     /// `YamlConfig.SetString`: replaces the first `key: ` line, removes it when `value` is
     /// `None`, or appends `key: value` at the end of the file when the key is missing.
     ///
     /// Difference from C#: removing a key that does not exist leaves the file alone (the C#
     /// appends an empty `key: ` line).
     pub fn set_string(&mut self, key: &str, value: Option<&str>) -> io::Result<()> {
+        Self::validate_key(key, ":")?;
+        Self::validate_line_fields(&[Some(key), value])?;
         self.reload()?;
         let prefix = format!("{key}: ");
         let mut lines = self.raw_unfiltered.clone();
@@ -670,6 +697,8 @@ impl YamlConfig {
         value: Option<&str>,
         new_value: Option<&str>,
     ) -> io::Result<()> {
+        Self::validate_key(key, ":")?;
+        Self::validate_line_fields(&[Some(key), value, new_value])?;
         self.reload()?;
         let mut lines = self.raw_unfiltered.clone();
         let existing = self.list_bounds(key).and_then(|(start, end)| {
@@ -702,6 +731,9 @@ impl YamlConfig {
         subkey: &str,
         value: Option<&str>,
     ) -> io::Result<()> {
+        Self::validate_key(key, ":")?;
+        Self::validate_key(subkey, ": ")?;
+        Self::validate_line_fields(&[Some(key), Some(subkey), value])?;
         self.reload()?;
         let mut lines = self.raw_unfiltered.clone();
         let item_prefix = format!(" - {subkey}: ");
@@ -983,6 +1015,46 @@ dict:
                 .contains(&"# inside".to_owned())
         );
         assert_eq!(reread.get_string_dictionary("dict"), dict);
+    }
+
+    #[test]
+    fn config_writers_reject_non_single_line_fields_before_mutation() {
+        let mut config = YamlConfig::from_text("label: Original\nMembers: []\nList: []\n");
+        let original = config.raw_unfiltered.clone();
+        let multiline = "first\r\nsecond";
+        assert_eq!(
+            config
+                .set_string("label", Some(multiline))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert!(
+            config
+                .set_string_dictionary_item("Members", multiline, Some("member"))
+                .is_err()
+        );
+        assert!(
+            config
+                .set_string_dictionary_item("Members", "person@steam", Some(multiline))
+                .is_err()
+        );
+        assert!(
+            config
+                .set_string_list_item("List", Some("existing"), Some(multiline))
+                .is_err()
+        );
+        assert_eq!(config.raw_unfiltered, original);
+        config
+            .set_string("label", Some("New display label"))
+            .unwrap();
+        config
+            .set_string_dictionary_item("Members", "person@steam", Some("member"))
+            .unwrap();
+        assert_eq!(
+            config.get_string_dictionary("Members"),
+            vec![("person@steam".into(), "member".into())]
+        );
     }
 
     #[test]
