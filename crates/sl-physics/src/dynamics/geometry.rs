@@ -441,6 +441,42 @@ mod tests {
     }
 
     #[test]
+    fn terrain_heightfield_uses_unity_diagonal() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use rapier3d::parry::query::Ray;
+        // A single non-coplanar cell, measured Unity diagonal orientation:
+        // a and d are high, b and c low. The alternate diagonal keeps the
+        // middle high instead of collapsing it onto the low edge.
+        let samples = [8000_i16, 4000, 4000, 8000];
+        let raw: Vec<u8> = samples.into_iter().flat_map(i16::to_le_bytes).collect();
+        let data = TerrainData {
+            resolution: 2,
+            scale: [1.0, 4.0, 1.0],
+            heights: STANDARD.encode(raw),
+        };
+        let mut shapes = Shapes::default();
+        shapes.insert_terrain(7, &data).unwrap();
+        let (shape, center) = shapes.terrains.get(&7).unwrap();
+        assert_eq!(*center, r::Vector::new(0.5, 0.0, 0.5));
+        for (x, z, expected_raw) in [
+            (0.0, 0.0, 8000.0),
+            (0.25, -0.25, 6000.0),
+            (-0.25, 0.25, 6000.0),
+        ] {
+            let from = 3.0;
+            let ray = Ray::new(r::Vector::new(x, from, z), r::Vector::new(0.0, -1.0, 0.0));
+            let hit = shape
+                .cast_local_ray_and_get_normal(&ray, 5.0, false)
+                .unwrap();
+            let support_height = from - hit.time_of_impact;
+            assert!(
+                (support_height - expected_raw * 4.0 / TERRAIN_MAX_HEIGHT).abs() < 1e-5,
+                "cell ({x}, {z}) support height {support_height}"
+            );
+        }
+    }
+
+    #[test]
     fn aabb_sat_rejects_the_side_of_the_charge_box() {
         // `Scp096ChargeAbility._detectionExtents` at the origin: a mesh door beside 096 is
         // inside the circumscribed sphere (reach ~1.41) but outside the box (half x 0.5).
