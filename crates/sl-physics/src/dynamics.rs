@@ -4056,8 +4056,15 @@ mod tests {
                     .restitution(0.6)
                     .restitution_combine_rule(r::CoefficientCombineRule::Max)
                     .friction(0.0)
+                    .user_data(0)
                     .friction_combine_rule(r::CoefficientCombineRule::Min)
                     .active_hooks(r::ActiveHooks::MODIFY_SOLVER_CONTACTS);
+                // Native incline fixture has zero dynamic AND static friction.
+                // The contact hook reads static friction from collider user_data.
+                for (_, collider) in sim.world.colliders.iter_mut() {
+                    collider.set_friction(0.0);
+                    collider.user_data = 0;
+                }
                 let (position, velocity, normal, expected_tangent) = if let Some(degrees) = angle {
                     // Rotate the fixture's single solid floor around the origin.
                     let radians = degrees.to_radians();
