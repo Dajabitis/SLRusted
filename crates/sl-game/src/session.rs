@@ -3694,7 +3694,10 @@ impl Session {
             for p in spawn {
                 if let Ok(id) = self.place_pickup(p, world, server, now) {
                     self.searches.set_locked(world, id, false);
-                    if let sl_mapgen::pickups::PickupSource::Locker { locker, chamber } = p.source {
+                    if let sl_mapgen::pickups::PickupSource::Locker {
+                        locker, chamber, ..
+                    } = p.source
+                    {
                         self.lockers.add_content(locker, chamber, id);
                     }
                 }
@@ -13542,6 +13545,7 @@ mod locker_verification_tests {
             global_limits: Vec::new(),
             chambers: vec![chamber],
             hid_door: None,
+            personnel: None,
         };
         assert!(session.lockers_mut().add(
             net_id,

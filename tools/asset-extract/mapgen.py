@@ -37,6 +37,7 @@ LOCKER_SCRIPTS = {
     "MapGeneration.Distributors.Locker",
     "MapGeneration.Distributors.PedestalScpLocker",
     "MapGeneration.Distributors.ExperimentalWeaponLocker",
+    "MapGeneration.Distributors.PersonnelLocker",
     "InventorySystem.Items.MicroHID.MicroHIDPedestal",
 }
 CHAMBER_SCRIPTS = {
@@ -714,6 +715,27 @@ def _locker_data(h: dict, component: dict, ex=None) -> dict:
                 for o in t.get("_spawnpointOverrides", [])
             ],
         })
+    if component["script"] == "MapGeneration.Distributors.PersonnelLocker":
+        # PersonnelLocker extends BaseLocker, not Locker. It rolls one ordered
+        # bundle for each chamber, including empty bundles and explicit ammo counts.
+        return {
+            "script": component["script"],
+            "loot": [],
+            "min_chambers_to_fill": 0,
+            "max_chambers_to_fill": 0,
+            "global_limits": [],
+            "chambers": chambers,
+            "hid_door": None,
+            "personnel": {
+                "owner": locker["Owner"],
+                "loots": [
+                    {"chance": entry["Chance"],
+                     "items": [{"item": item["Item"], "count": item["Count"]}
+                               for item in entry["Items"]]}
+                    for entry in locker["Loots"]
+                ],
+            },
+        }
     return {
         "script": component["script"],
         "loot": [

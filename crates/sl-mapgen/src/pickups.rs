@@ -45,7 +45,12 @@ pub enum PickupSource {
     /// An item spawnpoint in a room (its hierarchy path).
     Spawnpoint(String),
     /// A chamber of a locker.
-    Locker { locker: LockerRef, chamber: usize },
+    Locker {
+        locker: LockerRef,
+        chamber: usize,
+        /// PersonnelLocker ammo bundles author a stack count, not separate ammo pickups.
+        ammo_amount: Option<u16>,
+    },
 }
 
 /// Which locker an item is in.
@@ -261,10 +266,57 @@ pub fn fill_lockers(
     let mut pickups = Vec::new();
     for instance in lockers {
         let locker = instance.data;
+        if let Some(personnel) = &locker.personnel {
+            if personnel.loots.is_empty() {
+                continue;
+            }
+            // PersonnelLocker.ServerFillChambers: a fresh Random.value per chamber,
+            // choosing one ordered bundle. Empty bundles and uncovered probability
+            // mass produce nothing; there is no per-locker RemainingUses budget.
+            for chamber in 0..locker.chambers.len() {
+                let Some(bundle) = personnel_bundle(&personnel.loots, rng.range_f32(0.0, 1.0))
+                else {
+                    continue;
+                };
+                for loot in &bundle.items {
+                    if loot.item == ITEM_NONE
+                        || !(locker.chambers[chamber].acceptable_items.is_empty()
+                            || locker.chambers[chamber]
+                                .acceptable_items
+                                .contains(&loot.item))
+                    {
+                        continue;
+                    }
+                    let (amount, ammo_amount) = if items
+                        .get(&loot.item)
+                        .is_some_and(|template| template.category == 8)
+                    {
+                        // ItemCategory.Ammo: one pickup with Count saved rounds.
+                        // Zero means retain the authored pickup template's default.
+                        let Ok(ammo) = u16::try_from(loot.count) else {
+                            continue;
+                        };
+                        (1, (ammo != 0).then_some(ammo))
+                    } else {
+                        (loot.count, None)
+                    };
+                    spawn_in_chamber(
+                        instance,
+                        chamber,
+                        loot.item,
+                        amount,
+                        ammo_amount,
+                        items,
+                        &mut pickups,
+                    );
+                }
+            }
+            continue;
+        }
         if locker.is_micro_hid_pedestal() {
             // MicroHIDPedestal.ServerFillChambers: one Micro-HID, kept locked.
             let before = pickups.len();
-            spawn_in_chamber(instance, 0, ITEM_MICRO_HID, 1, items, &mut pickups);
+            spawn_in_chamber(instance, 0, ITEM_MICRO_HID, 1, None, items, &mut pickups);
             for p in &mut pickups[before..] {
                 p.locked = true;
             }
@@ -290,11 +342,26 @@ pub fn fill_lockers(
                 fill_regular(locker, chamber, &mut remaining, rng)
             };
             if let Some((item, amount)) = pick {
-                spawn_in_chamber(instance, chamber, item, amount, items, &mut pickups);
+                spawn_in_chamber(instance, chamber, item, amount, None, items, &mut pickups);
             }
         }
     }
     pickups
+}
+
+/// PersonnelLocker.FillChamber subtracts each chance in order and selects
+/// the first whose remaining roll is <= 0. No normalization or reroll.
+fn personnel_bundle(
+    loots: &[crate::data::PersonnelLoot],
+    mut roll: f32,
+) -> Option<&crate::data::PersonnelLoot> {
+    for entry in loots {
+        roll -= entry.chance;
+        if roll <= 0.0 {
+            return Some(entry);
+        }
+    }
+    None
 }
 
 /// `Locker.FillChamber`: a loot entry weighted by `ProbabilityPoints + 1`, and an amount.
@@ -357,6 +424,7 @@ fn spawn_in_chamber(
     chamber_index: usize,
     item: i32,
     amount: i32,
+    ammo_amount: Option<u16>,
     items: &AvailableItems,
     out: &mut Vec<SpawnedPickup>,
 ) {
@@ -400,6 +468,7 @@ fn spawn_in_chamber(
             source: PickupSource::Locker {
                 locker: instance.reference,
                 chamber: chamber_index,
+                ammo_amount,
             },
             deferred: (chamber.spawn_on_first_opening && chamber.has_animator)
                 .then_some(Deferral::ChamberOpening),
@@ -443,4 +512,150 @@ fn random_item<'t, T>(list: &'t [T], rng: &mut impl UnityRandom) -> Option<&'t T
 /// `Mathf.RoundToInt`: ties to even.
 fn round_to_int(value: f32) -> i32 {
     (value as f64).round_ties_even() as i32
+}
+
+#[cfg(test)]
+mod personnel_tests {
+    use super::*;
+    use crate::data::{PersonnelLoot, PersonnelLootItem};
+    use sl_world::items::{ItemWeight, PickupTemplate};
+    use std::collections::{BTreeMap, VecDeque};
+
+    struct Rolls(VecDeque<f32>);
+    impl UnityRandom for Rolls {
+        fn range_f32(&mut self, min: f32, max: f32) -> f32 {
+            assert_eq!((min, max), (0.0, 1.0));
+            self.0.pop_front().expect("one roll per chamber")
+        }
+        fn range_i32(&mut self, _: i32, _: i32) -> i32 {
+            panic!("personnel bundles do not use generic weighted item selection")
+        }
+    }
+
+    fn loot(chance: f32, items: &[(i32, i32)]) -> PersonnelLoot {
+        PersonnelLoot {
+            chance,
+            items: items
+                .iter()
+                .map(|&(item, count)| PersonnelLootItem { item, count })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn personnel_ordered_roll_keeps_empty_and_uncovered_probability() {
+        let loots = [loot(0.5, &[(10, 2)]), loot(0.25, &[])];
+        for roll in [0.0, 0.25, 0.5] {
+            assert_eq!(personnel_bundle(&loots, roll).unwrap().items[0].item, 10);
+        }
+        for roll in [f32::from_bits(0.5f32.to_bits() + 1), 0.75] {
+            assert!(personnel_bundle(&loots, roll).unwrap().items.is_empty());
+        }
+        assert!(personnel_bundle(&loots, 0.9).is_none());
+        assert!(personnel_bundle(&[], 0.0).is_none());
+    }
+
+    fn template(item_type: i32, category: i32) -> ItemTemplate {
+        ItemTemplate {
+            item_type,
+            name: String::new(),
+            script: String::new(),
+            prefab: String::new(),
+            category,
+            tier_flags: 0,
+            weight: ItemWeight::Known(0.75),
+            pickup: Some(PickupTemplate {
+                script: String::new(),
+                prefab: String::new(),
+                asset_id: Some(1),
+                saved_ammo: (category == 8).then_some(20),
+            }),
+            holidays: None,
+            fields: BTreeMap::new(),
+        }
+    }
+
+    fn locker() -> LockerData {
+        let chamber = |name| {
+            serde_json::json!({
+                "script":"LockerChamber", "path":name,
+                "acceptable_items":[], "required_permissions":0,
+                "spawn_on_first_opening":true, "has_animator":true,
+                "use_multiple_spawnpoints":false, "animation_time":1.0,
+                "spawnpoint":{"path":"position","local_position":[0,1,0],"local_rotation":[0,0,0,1]},
+                "spawnpoints":[], "spawnpoint_overrides":[]
+            })
+        };
+        serde_json::from_value(serde_json::json!({
+            "script":"MapGeneration.Distributors.PersonnelLocker",
+            "loot":[], "min_chambers_to_fill":0, "max_chambers_to_fill":0, "global_limits":[],
+            "chambers":[chamber("Door"),chamber("Drawer")],
+            "personnel":{"owner":1,"loots":[
+                {"chance":0.5,"items":[{"item":10,"count":50},{"item":11,"count":2},{"item":-1,"count":1}]},
+                {"chance":0.5,"items":[]}
+            ]}
+        })).unwrap()
+    }
+
+    #[test]
+    fn personnel_chambers_roll_bundles_independently_and_preserve_ammo_stack() {
+        let data = locker();
+        let a = template(10, 8);
+        let b = template(11, 2);
+        let items = BTreeMap::from([(10, &a), (11, &b)]);
+        let instance = LockerInstance {
+            reference: LockerRef::Structure(7),
+            data: &data,
+            position: [1.0, 2.0, 3.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        };
+        let mut rng = Rolls(VecDeque::from([0.5, 0.75]));
+        let first = fill_lockers(std::slice::from_ref(&instance), &items, &mut rng);
+        assert!(rng.0.is_empty());
+        assert_eq!(first.len(), 3);
+        assert_eq!(
+            first.iter().map(|p| p.item_type).collect::<Vec<_>>(),
+            [10, 11, 11]
+        );
+        for p in &first {
+            assert_eq!(p.position, [1.0, 3.0, 3.0]);
+            assert_eq!(p.weight, Some(0.75));
+            assert!(p.locked);
+            assert_eq!(p.deferred, Some(Deferral::ChamberOpening));
+            assert_eq!(
+                p.source,
+                PickupSource::Locker {
+                    locker: instance.reference,
+                    chamber: 0,
+                    ammo_amount: (p.item_type == 10).then_some(50)
+                }
+            );
+        }
+        let mut rng = Rolls(VecDeque::from([0.5, 0.5]));
+        let both = fill_lockers(&[instance], &items, &mut rng);
+        assert_eq!(both.len(), 6);
+        for chamber in [0, 1] {
+            let entries: Vec<_> = both
+                .iter()
+                .filter(|p| {
+                    matches!(
+                p.source,PickupSource::Locker { chamber:c,.. } if c == chamber)
+                })
+                .collect();
+            assert_eq!(entries.len(), 3);
+            assert_eq!(
+                entries
+                    .iter()
+                    .filter(|p| matches!(
+                        p.source,
+                        PickupSource::Locker {
+                            ammo_amount: Some(50),
+                            ..
+                        }
+                    ))
+                    .count(),
+                1
+            );
+        }
+    }
 }

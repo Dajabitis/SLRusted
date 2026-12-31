@@ -59,19 +59,25 @@ fn lockers_pedestals_and_door_spawns() {
 
 #[test]
 fn pb2_lower_drawer_actual_two_pickup_motion_after_owner_tick() {
-    observe_locker_fixture(false, |_, _, _| {}, true, false);
+    observe_locker_fixture(false, |_, _, _| {}, true, false, false);
 }
 
 #[test]
 fn pb2_scp127_container_accepts_normal_keycard_interaction() {
-    observe_locker_fixture(false, |_, _, _| {}, false, true);
+    observe_locker_fixture(false, |_, _, _| {}, false, true, false);
+}
+
+#[test]
+#[ignore = "requires explicit admitted PB2 data with personnel-locker overlay"]
+fn pb2_surface_personnel_lockers_open_drawer_door_and_spawn_native_bundles_once() {
+    observe_locker_fixture(false, |_, _, _| {}, false, false, true);
 }
 
 pub fn observe_locker_route(
     paired: bool,
     hook: impl FnMut(&mut MirrorServer, &str, Option<sl_plugin_api::LockerToggled>),
 ) {
-    observe_locker_fixture(paired, hook, false, false);
+    observe_locker_fixture(paired, hook, false, false, false);
 }
 
 fn observe_locker_fixture(
@@ -79,9 +85,10 @@ fn observe_locker_fixture(
     mut hook: impl FnMut(&mut MirrorServer, &str, Option<sl_plugin_api::LockerToggled>),
     lower_drawer: bool,
     scp127_only: bool,
+    personnel_only: bool,
 ) {
     let pinned = std::env::var_os("SLRUSTED_FACILITY_ROUTE_TEST_DATA");
-    if lower_drawer || scp127_only {
+    if lower_drawer || scp127_only || personnel_only {
         assert!(
             pinned.as_ref().is_some_and(|p| !p.is_empty()),
             "explicit PB2 data required"
@@ -186,7 +193,7 @@ fn observe_locker_fixture(
     let mut dist_rng = DotNetRandom::new(7);
     let mut structures =
         sl_mapgen::distribute_structures(&mapgen, &facility, &mut dist_rng).unwrap();
-    let ewl_fixture = if lower_drawer || scp127_only {
+    let ewl_fixture = if lower_drawer || scp127_only || personnel_only {
         None
     } else {
         let (template, ewl) = mapgen
@@ -217,6 +224,40 @@ fn observe_locker_fixture(
         &available,
         &mut dist_rng,
     );
+    let personnel = personnel_only.then(|| {
+        let authored: Vec<_> = mapgen.structures.templates.iter()
+            .filter(|t| t.script == "MapGeneration.Distributors.PersonnelLocker")
+            .collect();
+        assert_eq!(authored.len(), 5);
+        let mut owners: Vec<_> = authored.iter().map(|t| {
+            let locker = t.locker.as_ref().expect("authored PersonnelLocker");
+            assert_eq!(locker.chambers.len(), 2);
+            assert!(locker.chambers.iter().all(|c| c.has_animator
+                && c.spawn_on_first_opening && c.required_permissions == 0
+                && c.animation_time == 1.0));
+            locker.personnel.as_ref().expect("personnel bundle table").owner
+        }).collect();
+        owners.sort_unstable();
+        assert_eq!(owners, [0,1,2,3,4]);
+        let placed: Vec<_> = structures.iter().enumerate()
+            .filter(|(_, s)| s.structure_type == 8).collect();
+        assert_eq!(placed.len(), 21, "all stock ordinary Surface personnel placements");
+        let (index, _) = placed.into_iter().find(|(_, s)| s.prefab == "FacilityGuardPersonnelLocker")
+            .expect("stock guard locker placed");
+        let reference = LockerRef::Structure(index);
+        let expected = [0_usize, 1].map(|chamber| {
+            contents.iter().filter(|p| matches!(
+                p.source, PickupSource::Locker { locker, chamber:c, .. }
+                    if locker == reference && c == chamber
+            )).cloned().collect::<Vec<_>>()
+        });
+        assert!(expected.iter().all(|bundle| !bundle.is_empty()
+            && bundle.iter().all(|p| p.deferred == Some(Deferral::ChamberOpening))));
+        assert!(expected.iter().flatten().any(|p| matches!(
+            p.source, PickupSource::Locker { ammo_amount: Some(_), .. }
+        )));
+        (reference, expected)
+    });
     let drawer = lower_drawer.then(|| {
         let placements = structures.iter().filter(|s| s.prefab == "LargeGunLockerStructure").count();
         eprintln!("PB2 drawer stock qualification: placements={placements}");
@@ -240,6 +281,7 @@ fn observe_locker_fixture(
                             == (PickupSource::Locker {
                                 locker: reference,
                                 chamber: 9,
+                                ammo_amount: None,
                             })
                     })
                     .collect();
@@ -351,7 +393,7 @@ fn observe_locker_fixture(
         "{:?}",
         distribution.warnings
     );
-    if !lower_drawer && !scp127_only {
+    if !lower_drawer && !scp127_only && !personnel_only {
         assert!(in_rooms.lockers > 0, "lockers built into rooms");
         assert!(placed.structures > 10 && placed.lockers > 5, "{placed:?}");
         assert!(placed.pickups > 50 && placed.waiting > 0, "{placed:?}");
@@ -404,6 +446,100 @@ fn observe_locker_fixture(
         0.0,
         &mut rng,
     );
+
+    if let Some((reference, expected)) = personnel {
+        use sl_game::geometry::{add, length, normalized, sub};
+        let id = session.lockers().net_id(reference).expect("registered guard locker");
+        assert_eq!(world.get(id).unwrap().asset_id, 3354554057);
+        assert_eq!(session.lockers().opened(&world, id), Some(0));
+        assert!(session.lockers().chambers(id).iter().all(|(permissions, has_door, contents)|
+            *permissions == 0 && *has_door && contents.is_empty()));
+        let camera_height = RoleSpawnpoints::new(&roles, &facility, &mut rng)
+            .stats(role::CLASS_D as i32).expect("Class-D geometry").camera_height();
+        let mut now = 1.0;
+        // Approach the actual chamber contact from a visible position using
+        // the production collision world and ordinary Session verification.
+        let approach = |session: &mut Session, chamber: u8, world: &mut World,
+                        server: &mut MirrorServer, now: f64| {
+            let point = session.lockers().chamber_point(id, chamber).expect("stock chamber");
+            let group = session.lockers().panel_group(id, chamber).expect("animated chamber");
+            let physics = session.physics().unwrap();
+            let filter = sl_physics::Filter::solid(physics.layers().mask(&[
+                "Default","Glass","Door","InteractableNoPlayerCollision",
+            ]));
+            let mut candidates = Vec::new();
+            for height in [0.0, 0.35, 0.6, 0.9, 1.2] {
+                for i in 0..24 {
+                    let yaw = i as f32 * std::f32::consts::TAU / 24.0;
+                    let camera = add(point, [yaw.cos()*0.9,height,yaw.sin()*0.9]);
+                    let delta = sub(point,camera);
+                    if physics.raycast(camera,normalized(delta),length(delta),filter)
+                        .is_none_or(|hit| hit.group == group || hit.group == id)
+                    {
+                        candidates.push(sub(camera,[0.0,camera_height,0.0]));
+                    }
+                }
+            }
+            for position in candidates {
+                session.teleport(1, position, server, now);
+                if session.verify_locker(1,id,point,&players,world) {
+                    return;
+                }
+            }
+            panic!("no visible normal interaction on guard chamber {chamber}");
+        };
+        select(&mut session, 0, &players, &mut world);
+        for chamber in [0_u8,1] {
+            let group = session.lockers().panel_group(id, chamber).unwrap();
+            let closed = session.physics().unwrap().group_panel_positions(group);
+            assert!(!closed.is_empty(), "actual personnel collider");
+            approach(&mut session,chamber,&mut world,&mut server,now);
+            let result = session.locker_interact(1,id,chamber,&players,&mut world,&mut server,now);
+            let LockerInteraction::Toggled {open:true,spawn,..} = result else {
+                panic!("normal personnel first open: {result:?}");
+            };
+            assert_eq!(spawn,expected[usize::from(chamber)]);
+            let mask = if chamber == 0 {1} else {3};
+            assert_eq!(session.lockers().opened(&world,id),Some(mask));
+            let content = session.lockers().chambers(id)[usize::from(chamber)].2.clone();
+            assert_eq!(content.len(),spawn.len());
+            for (p, net_id) in spawn.iter().zip(&content) {
+                assert!(!locked(&world,&templates,*net_id));
+                let object = world.get(*net_id).unwrap();
+                let t = &templates.prefabs[&object.asset_id];
+                if let PickupSource::Locker {ammo_amount:Some(amount),..} = p.source {
+                    let (c,i) = t.behaviours.iter().enumerate()
+                        .find_map(|(c,b)| b.sync_var_index("SavedAmmo").map(|i|(c,i))).unwrap();
+                    let raw = object.components[c].state().sync_vars.get(i);
+                    assert_eq!(u16::from_le_bytes(raw[..2].try_into().unwrap()),amount);
+                }
+            }
+            assert_eq!(session.locker_interact(1,id,chamber,&players,&mut world,&mut server,now+0.2),
+                LockerInteraction::Ignored,"authored one-second chamber lock");
+            session.lockers_mut().update(2.0);
+            session.sync_locker_physics();
+            let moved = session.physics().unwrap().group_panel_positions(group);
+            assert!(closed.iter().zip(&moved).any(|(a,b)| a.0==b.0 && length(sub(a.1,b.1))>1e-3),
+                "actual door/drawer geometry moves");
+            now += 1.2;
+            approach(&mut session,chamber,&mut world,&mut server,now);
+            assert!(matches!(session.locker_interact(1,id,chamber,&players,&mut world,&mut server,now),
+                LockerInteraction::Toggled{open:false,..}));
+            session.lockers_mut().update(2.0);
+            session.sync_locker_physics();
+            now += 1.2;
+            approach(&mut session,chamber,&mut world,&mut server,now);
+            let reopened = session.locker_interact(1,id,chamber,&players,&mut world,&mut server,now);
+            assert!(matches!(&reopened, LockerInteraction::Toggled{open:true,spawn,..} if spawn.is_empty()));
+            assert_eq!(session.lockers().chambers(id)[usize::from(chamber)].2,content,
+                "same world pickup identities after reopening");
+            session.lockers_mut().update(2.0);
+            session.sync_locker_physics();
+            now += 1.2;
+        }
+        assert_eq!(session.lockers().opened(&world,id),Some(3));
+        return;
+    }
 
     if scp127_only {
         use sl_game::geometry::{add, length, normalized, sub};

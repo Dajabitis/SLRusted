@@ -379,6 +379,27 @@ pub struct LockerData {
     /// Micro-HID.
     #[serde(default)]
     pub hid_door: Option<String>,
+    /// PersonnelLocker extends BaseLocker and selects ordered loot bundles per chamber.
+    #[serde(default)]
+    pub personnel: Option<PersonnelLockerData>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct PersonnelLockerData {
+    pub owner: i32,
+    pub loots: Vec<PersonnelLoot>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct PersonnelLoot {
+    pub chance: f32,
+    pub items: Vec<PersonnelLootItem>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct PersonnelLootItem {
+    pub item: i32,
+    pub count: i32,
 }
 
 impl LockerData {

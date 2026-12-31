@@ -1754,6 +1754,21 @@ pub fn instantiate_pickup(
             "SyncedFlags": if pickup.locked { 1 } else { 0 },
         }),
     )?;
+    // LockerChamber.SpawnItem overrides SavedAmmo (not weight or quantity)
+    // for a PersonnelLocker ammo bundle. Preserve the normal pickup prefab defaults otherwise.
+    if let sl_mapgen::pickups::PickupSource::Locker {
+        ammo_amount: Some(amount),
+        ..
+    } = pickup.source {
+        set_sync_var(
+            schema,
+            template,
+            &mut object,
+            "InventorySystem.Items.Firearms.Ammo.AmmoPickup",
+            "SavedAmmo",
+            json!(amount),
+        )?;
+    }
     // `PickupStandardPhysics` initializes this list before a throw applies its linear and
     // angular velocity. The first active RPC publishes the launched body's motion.
     let mut w = NetworkWriter::new();

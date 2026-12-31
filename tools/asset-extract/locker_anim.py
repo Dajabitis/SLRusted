@@ -26,6 +26,7 @@ LOCKER_SCRIPTS = {
     "MapGeneration.Distributors.Locker",
     "MapGeneration.Distributors.PedestalScpLocker",
     "MapGeneration.Distributors.ExperimentalWeaponLocker",
+    "MapGeneration.Distributors.PersonnelLocker",
 }
 CHAMBER_SCRIPTS = {
     "MapGeneration.Distributors.LockerChamber",

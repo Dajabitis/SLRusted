@@ -1382,6 +1382,7 @@ mod tests {
                 },
             ],
             hid_door: None,
+            personnel: None,
         };
         let mut lockers = Lockers::default();
         assert!(lockers.add(
