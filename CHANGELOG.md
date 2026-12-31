@@ -1,5 +1,13 @@
 # Changelog
 
+## PB2 gameplay and physics fixes · 2026-12-31
+
+- Match character slope and steep-face handling, terrain triangle diagonals, ordinary pickup angular speed, and measured simple-contact restitution/velocity-change behavior more closely to the Unity reference.
+- Restore authored Surface personnel lockers, their contents and chamber animation data using the updated extraction tools; no proprietary extracted asset or scene data is shipped in this source update. Regenerate the operator's admitted data with the updated tools.
+- Correct ordinary pickup collisions with breakable glass: resolve the exact window group rather than its containing room. Preserve the stock impact eligibility and window health.
+- Correct SCP-1507 and SCP-1509 gameplay feedback paths. For SCP-1509, suppress the duplicate world confirmation clip only for its owner; spectators and other recipients keep the ordinary confirmation, and hitmarkers are unchanged. The previous audio routing is available for comparison with `SLRUSTED_SCP1509_OWNER_AUDIO_QA=0`.
+- Keep the measured zero-spin pickup experiment behind the explicit Cargo feature `sl-physics/experimental-ordinary-zero-spin-qa`, off by default. The experiment improves ordinary floor settling in controlled and client observations but does not yet match raised releases or oblique wall contacts. Do not treat it as full PhysX parity or enable it by default.
+
 ## Gameplay fixes · unpublished, 2026-12-30
 
 - The surface warhead panel's start button and card reader are where the game has them. The server measured the distance to a place 7 m away, because the panel moves at the start of the round and they do not.
