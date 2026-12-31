@@ -9,6 +9,8 @@ mod geometry;
 mod pickup_sleep;
 #[cfg(test)]
 mod pickup_stack_tests;
+#[cfg(test)]
+mod unity_kinematic_parity;
 pub(crate) use geometry::shape_pose;
 pub mod grapple;
 mod parallel;
