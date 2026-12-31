@@ -1481,7 +1481,7 @@ impl Dynamics {
         };
         self.watched.insert(net_id);
         #[cfg(feature = "experimental-ordinary-moving-gravity")]
-        self.experimental_raw_falls.remove(&handle); // existing watched fall owns this handle.
+        experimental_moving_gravity::stop(self, handle); // Existing watched eligibility decides anew.
         let body = &self.world.bodies[handle];
         if body.is_dynamic()
             && !body.is_sleeping()
