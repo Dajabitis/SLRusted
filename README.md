@@ -33,4 +33,4 @@ This builds the server and starts it. `./slrusted.sh help` shows the rest.
 ## Fixes from the original
 
 They come from its [`beta`](https://github.com/klo344343/SLRusted/tree/beta) branch, not from `main`. The last ones
-were taken on 31 December 2026, up to [`ea83710b`](https://github.com/klo344343/SLRusted/commit/ea83710b56035093328be9e7db8c9007fb327db4).
+were taken on 31 December 2026, up to [`002ece13`](https://github.com/klo344343/SLRusted/commit/002ece1331e24b2c5903fae25740813dd82b3fc1).

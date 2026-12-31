@@ -8,6 +8,14 @@
 
 ## Newest fixes taken from the original's beta · unpublished, 2026-12-31
 
+- A keycard thrown at the reader of a door opens it when the card may do that. The reader has to be part of the game data, see below.
+- An item that hits a window hard enough damages it.
+- The shotgun ejects its empty shells, and its reload stops at the right moment when the ammo runs out. The empty shells need new game data too.
+- The revolver counts as reloading while its hammer is let down first, and a speedloader follows the animation of the game.
+- Items lying on each other come to rest together.
+- New commands of Remote Admin: `outline`, `tptree`, `grapple`, `micromovementeffect` and `stripdown`. New in the server console: `ip`, `networkstatus`, `accuracystats` and `pauseculling`.
+- `version` in Remote Admin is a command of its own, as in the game.
+- Data made from the game before this keeps working, but without thrown keycards and empty shells.
 - On an online server, commands of a player who has not logged in yet are ignored, except for the few the game needs to join.
 - Broken or oversized network packets are dropped as a whole, and a closing connection takes no more data.
 - Joining: the limit for one address is checked before the token, a challenge belongs to the account it was made for, and players behind a trusted proxy no longer share one limit.
