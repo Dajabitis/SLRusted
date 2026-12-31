@@ -15,6 +15,8 @@ rapier3d = "0.36.1"
 sl-profiling = { workspace = true, optional = true }
 
 [features]
+# Local diagnostic only: never enable in a production build without native parity evidence.
+experimental-ordinary-box-soft-ccd = []
 physics-profiler = ["rapier3d/profiler"]
 # Independent of Rapier's own profiler and the experimental parallel feature.
 profiling = ["dep:sl-profiling", "sl-profiling/profiling"]
