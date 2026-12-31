@@ -222,6 +222,16 @@ impl Contacts {
     }
 }
 
+// PhysX PxSceneDesc::frictionOffsetThreshold defaults to 0.04 * length scale.
+// Local Unity flat/tilted ordinary-cuboid sweep verifies meter-scale boundary:
+// 0.0399 m gets friction; the first representable gap above 0.04 does not.
+// Rapier exposes a coefficient per manifold, not per point; leave mixed
+// manifolds untouched instead of dropping their valid friction constraints.
+#[cfg(feature = "experimental-ordinary-box-friction-offset")]
+fn all_beyond_native_friction_offset(mut gaps: impl Iterator<Item = f32>) -> bool {
+    const FRICTION_OFFSET: f32 = 0.04;
+    gaps.next().is_some_and(|gap| gap > FRICTION_OFFSET) && gaps.all(|gap| gap > FRICTION_OFFSET)
+}
 impl r::PhysicsHooks for Contacts {
     fn modify_solver_contacts(&self, context: &mut r::ContactModificationContext<'_>) {
         let first = &context.colliders[context.collider1];
@@ -298,6 +308,35 @@ impl r::PhysicsHooks for Contacts {
                 *contact.restitution = 0.0;
             }
         }
+        #[cfg(feature = "experimental-ordinary-box-friction-offset")]
+        {
+            // Only the measured local ordinary moving pickup class: the parent
+            // experiment is the sole path setting the soft CCD prediction.
+            // Fixed cuboid support and unskinned geometry keep solver gap equal
+            // to actual separation. Hard CCD remains enabled.
+            let moving = |body: Option<&r::RigidBody>| {
+                body.is_some_and(|b| {
+                    b.is_dynamic()
+                        && b.is_ccd_enabled()
+                        && b.colliders().len() == 1
+                        && b.soft_ccd_prediction() > 0.0
+                })
+            };
+            let fixed = |body: Option<&r::RigidBody>| body.is_none_or(|b| b.is_fixed());
+            if first.shape().as_cuboid().is_some()
+                && second.shape().as_cuboid().is_some()
+                && !first.is_sensor()
+                && !second.is_sensor()
+                && first.contact_skin() == 0.0
+                && second.contact_skin() == 0.0
+                && ((moving(first_body) && fixed(second_body))
+                    || (moving(second_body) && fixed(first_body)))
+                && all_beyond_native_friction_offset(contact.solver_contacts.iter().map(|p| p.dist))
+            {
+                *contact.friction = 0.0;
+                return;
+            }
+        }
         let static1 = f32::from_bits(first.user_data as u32);
         let static2 = f32::from_bits(second.user_data as u32);
         *contact.friction *= anchors;
@@ -320,5 +359,19 @@ impl r::PhysicsHooks for Contacts {
                     second.friction_combine_rule(),
                 );
         }
+    }
+}
+
+#[cfg(all(test, feature = "experimental-ordinary-box-friction-offset"))]
+mod friction_offset_tests {
+    use super::all_beyond_native_friction_offset as suppress;
+    #[test]
+    fn native_friction_offset_requires_all_solver_points_beyond_threshold() {
+        assert!(suppress([0.0401, 0.079].into_iter()));
+        assert!(!suppress([0.04, 0.079].into_iter()));
+        assert!(!suppress([0.0399, 0.079].into_iter()));
+        assert!(!suppress([-0.001, 0.079].into_iter()));
+        assert!(!suppress(std::iter::empty()));
+        assert!(!suppress([f32::NAN].into_iter()));
     }
 }

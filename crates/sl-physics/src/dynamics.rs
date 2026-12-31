@@ -2525,6 +2525,45 @@ mod tests {
         map
     }
 
+    #[cfg(feature = "experimental-ordinary-box-friction-offset")]
+    #[test]
+    fn experimental_box_friction_offset_keeps_normal_contact_and_close_grip() {
+        for (gap, separated) in [(0.03, false), (0.06, true)] {
+            let mut map = experimental_cuboid_world();
+            let sim = map.dynamics_mut().unwrap();
+            assert!(sim.spawn_item(
+                ID,
+                ASSET,
+                Motion {
+                    velocity: [3., -5., 0.],
+                    ..Motion::at([0., 0.1 + gap, 0.], ROTATION)
+                },
+                Some(1.),
+                true,
+                None
+            ));
+            sim.advance(STEP, &mut Vec::new());
+            let body = &sim.world.bodies[sim.items[&ID]];
+            let manifests: Vec<_> = body
+                .colliders()
+                .iter()
+                .flat_map(|&part| sim.world.narrow_phase.contact_pairs_with(part))
+                .filter(|pair| pair.has_any_active_contact())
+                .flat_map(|pair| pair.manifolds())
+                .filter(|m| !m.data.solver_contacts.is_empty())
+                .collect();
+            assert!(!manifests.is_empty(), "gap={gap}");
+            assert!(body.is_ccd_enabled());
+            assert!(body.linvel().y > -5.3, "normal response missing gap={gap}");
+            if separated {
+                assert!(manifests.iter().all(|m| m.data.friction == 0.0));
+                assert!((body.linvel().x - 3.).abs() < 1e-5, "early drag gap={gap}");
+            } else {
+                assert!(manifests.iter().any(|m| m.data.friction > 0.0));
+                assert!(body.linvel().x < 2.99, "close grip gap={gap}");
+            }
+        }
+    }
     #[cfg(feature = "experimental-ordinary-box-soft-ccd")]
     #[test]
     fn experimental_box_soft_ccd_retains_hard_ccd_and_uses_actual_step_prediction() {
