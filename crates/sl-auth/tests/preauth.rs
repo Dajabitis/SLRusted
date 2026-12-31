@@ -146,6 +146,14 @@ impl Token {
 
 /// A request from a 15.0.0 client: version, challenge part, token.
 fn request(challenge: Option<(i32, &[u8])>, token: Option<(&Token, &SigningKey)>) -> Vec<u8> {
+    forwarded_request(challenge, token, None)
+}
+
+fn forwarded_request(
+    challenge: Option<(i32, &[u8])>,
+    token: Option<(&Token, &SigningKey)>,
+    forwarded: Option<&str>,
+) -> Vec<u8> {
     let mut w = DataWriter::new();
     w.put_u8(0).put_u8(15).put_u8(0).put_u8(0).put_bool(false);
     match challenge {
@@ -158,6 +166,9 @@ fn request(challenge: Option<(i32, &[u8])>, token: Option<(&Token, &SigningKey)>
     }
     if let Some((token, key)) = token {
         token.write(key, &mut w);
+    }
+    if let Some(ip) = forwarded {
+        w.put_string(ip);
     }
     w.into_bytes()
 }
@@ -536,7 +547,7 @@ fn token_checks() {
     );
     assert_eq!(
         p.process(
-            addr(1),
+            addr(2),
             &request(None, Some((&Token::new("no-at-sign"), &key))),
             0,
             NOW,
@@ -551,7 +562,8 @@ fn token_checks() {
         ..Token::new("old@steam")
     };
     assert_eq!(
-        run(&expired, &key, &s, &none).reason(),
+        p.process(addr(3), &request(None, Some((&expired, &key))), 0, NOW, &s)
+            .reason(),
         Some(R::ExpiredAuth as u8)
     );
 
@@ -801,6 +813,112 @@ fn rate_limits_reset_with_their_window() {
 }
 
 #[test]
+fn the_ip_gate_precedes_the_token_verifier() {
+    let key = SigningKey::generate();
+    let s = server();
+    let mut p = preauth(&key, |_| {});
+    let token = Token::new("regular@steam");
+    let join = request(None, Some((&token, &key)));
+    assert_eq!(
+        p.process(addr(1), &join, 0, NOW, &s).reason(),
+        Some(R::Challenge as u8)
+    );
+    // Removing the local verifier models a temporarily unavailable token key.
+    p.central_key = None;
+    assert_eq!(
+        p.process(addr(1), &join, 0, NOW, &s).reason(),
+        Some(R::RateLimit as u8)
+    );
+    assert_eq!(
+        p.process(addr(2), &join, 0, NOW, &s).reason(),
+        Some(R::InvalidToken as u8)
+    );
+}
+
+#[test]
+fn challenge_admission_respects_pending_and_issuance_limits_and_recovers() {
+    let key = SigningKey::generate();
+    let s = server();
+    let mut p = preauth(&key, |c| {
+        c.reconnect_delay_ms = 1;
+        c.issued_threshold = 1;
+        c.user_rate_limiting = false;
+    });
+    let token = Token::new("regular@steam");
+    let join = request(None, Some((&token, &key)));
+    assert_eq!(
+        p.process(addr(1), &join, 1, NOW, &s).reason(),
+        Some(R::RateLimit as u8)
+    );
+    assert_eq!(
+        p.process(addr(2), &join, 0, NOW, &s).reason(),
+        Some(R::Challenge as u8)
+    );
+    assert_eq!(
+        p.process(addr(3), &join, 0, NOW, &s).reason(),
+        Some(R::RateLimit as u8)
+    );
+    p.tick(
+        Duration::from_secs(10),
+        Instant::now() + Duration::from_secs(10),
+    );
+    assert_eq!(
+        p.process(addr(1), &join, 0, NOW, &s).reason(),
+        Some(R::Challenge as u8)
+    );
+}
+
+#[test]
+fn trusted_proxy_keeps_client_challenge_and_rate_state_separate() {
+    let key = SigningKey::generate();
+    let s = server();
+    let proxy = addr(1);
+    let mut p = preauth(&key, |c| {
+        c.trusted_proxies = Some([proxy.ip()].into_iter().collect());
+        c.user_rate_limiting = false;
+    });
+    let first = Token::new("first@steam");
+    let second = Token::new("second@steam");
+    let process = |p: &mut Preauth, from, token, ip, challenge| {
+        let join = forwarded_request(challenge, Some((token, &key)), Some(ip));
+        p.process(from, &join, 0, NOW, &s)
+    };
+    let Decision::Reject { data, .. } = process(&mut p, proxy, &first, "198.51.100.1", None) else {
+        panic!("expected first challenge");
+    };
+    let mut challenge = DataReader::new(&data);
+    assert_eq!(challenge.get_u8().unwrap(), R::Challenge as u8);
+    challenge.get_u8().unwrap();
+    let id = challenge.get_i32().unwrap();
+    let response = challenge.get_bytes_with_length().unwrap();
+
+    assert_eq!(
+        process(&mut p, proxy, &second, "198.51.100.2", None).reason(),
+        Some(R::Challenge as u8)
+    );
+    assert_eq!(
+        process(&mut p, proxy, &first, "::ffff:198.51.100.1", None).reason(),
+        Some(R::RateLimit as u8)
+    );
+    let accepted_join = process(&mut p, proxy, &first, "198.51.100.1", Some((id, &response)));
+    assert_eq!(accepted(&accepted_join).ip, "198.51.100.1");
+    assert_eq!(
+        accepted(&accepted_join).real_ip.as_deref(),
+        Some("198.51.100.1")
+    );
+
+    let direct = addr(2);
+    assert_eq!(
+        process(&mut p, direct, &first, "198.51.100.1", None).reason(),
+        Some(R::Challenge as u8)
+    );
+    assert_eq!(
+        process(&mut p, direct, &second, "198.51.100.2", None).reason(),
+        Some(R::RateLimit as u8)
+    );
+}
+
+#[test]
 fn delayed_connections_and_offline_mode() {
     let key = SigningKey::generate();
     let mut s = server();
@@ -854,6 +972,12 @@ fn central_verification_check() {
     );
     let mut w = DataWriter::new();
     w.put_u8(1).put_string("challenge-123");
+    assert_eq!(
+        p.process(addr(1), w.as_bytes(), 0, NOW, &s).reason(),
+        Some(R::RateLimit as u8)
+    );
+    assert!(p.verification.is_some());
+    p.tick(Duration::from_secs(3), Instant::now());
     let mut expected = DataWriter::new();
     expected
         .put_u8(R::VerificationAccepted as u8)
