@@ -327,7 +327,7 @@ fn trace_fixture(root: &Path) -> GameplayFixture {
     let templates = sl_proto::Templates::load(&schema, &root.join("world/identities.json"))
         .expect("strict identities");
     let facility = MapGenerator::new(
-        &MapGenData::load(&root.join("world/mapgen.json")).expect("strict mapgen"),
+        &MapGenData::load(root.join("world/mapgen.json")).expect("strict mapgen"),
     )
     .unwrap()
     .generate(12345);

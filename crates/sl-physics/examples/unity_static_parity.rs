@@ -1,5 +1,6 @@
 //! Deterministic production static-query comparison against the clean Unity batch.
 //! No networking, game data, or gameplay session. Input CSV is identical to Unity's fixture.
+#![allow(clippy::excessive_precision)] // Values as Unity printed them.
 use sl_physics::math::{Affine, Vec3};
 use sl_physics::{Filter, Layers, PhysicsWorld, Shape, TriangleMesh};
 use std::io::{BufWriter, Write};

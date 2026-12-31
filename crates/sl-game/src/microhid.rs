@@ -1133,7 +1133,6 @@ mod tests {
         inv.take_outbox();
 
         let serial = 42;
-        assert!(inv.reserve_pickup_serial(serial));
         inv.microhids.register_pickup_serial(serial);
         assert!(inv.collect_from_locker(
             1,

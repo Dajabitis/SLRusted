@@ -1,4 +1,5 @@
 //! Synthetic Unity differential. No game assets or wire protocol are used.
+#![allow(clippy::excessive_precision)] // Values as Unity printed them.
 use super::*;
 use crate::{Shape, math::Affine};
 use std::io::{BufWriter, Write};

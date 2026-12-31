@@ -407,7 +407,7 @@ pub fn build_collisions_with_executor(
             motion
         };
         let removed_clutter =
-            blocked_clutter_rows(data, &key, position, rotation, &clutter_blockers, &group_of);
+            blocked_clutter_rows(data, &key, position, rotation, &clutter_blockers, group_of);
         // A chopper's colliders move with the OH-58D root: baking them into the room would leave
         // invisible walls in the air after takeoff. Exact clutter target rows use
         // references into this same prefab's ColliderData array, not path guessing.

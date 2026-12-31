@@ -1,6 +1,7 @@
 //! Synthetic ordinary multi-contact restitution controls. Test-only. Build the
 //! identical example on pre-fix and post-fix revisions; no production toggle.
 //! Usage: unity_bounce_contact_controls <trace.csv>
+#![allow(clippy::excessive_precision)] // Values as Unity printed them.
 use sl_physics::{
     data::{ColliderData, ColliderFile, ContactSettings, DynamicsData, ShapeData, WorldBuilder},
     dynamics::{Dynamics, Material, Motion, RigidBodyData},

@@ -5,7 +5,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sl_game::collision::{Extras, SourceOwners, build_collisions};
 use sl_game::doors::Doors;
 use sl_game::geometry::{add, rotate};
-use sl_game::map::{apply_spawn_state, pb2_map_objects};
+use sl_game::map::{apply_spawn_state, map_objects};
 use sl_game::windows::BreakableWindows;
 use sl_mapgen::{MapGenData, MapGenerator};
 use sl_net::{MirrorServer, ServerConfig, world::World};
@@ -41,7 +41,7 @@ fn mesh_sample(mesh: &MeshData) -> [f32; 3] {
             f32::from_le_bytes(vertices[start..start + 4].try_into().unwrap())
         })
     };
-    for triangle in indices.chunks_exact(12) {
+    for triangle in indices.as_chunks::<12>().0 {
         let [a, b, c]: [[f32; 3]; 3] = std::array::from_fn(|i| {
             read(u32::from_le_bytes(triangle[4 * i..4 * i + 4].try_into().unwrap()) as usize)
         });
@@ -68,7 +68,7 @@ fn pb2_actual_surface_panes_have_distinct_registered_groups_and_geometry() {
     assert_eq!(schema.game_version.as_deref(), Some("15.0.0"));
     let templates = Templates::load(&schema, &root.join("world/identities.json")).unwrap();
     let data = ColliderFile::load(&root.join("world/colliders.json")).unwrap();
-    let facility = MapGenerator::new(&MapGenData::load(&root.join("world/mapgen.json")).unwrap())
+    let facility = MapGenerator::new(&MapGenData::load(root.join("world/mapgen.json")).unwrap())
         .unwrap()
         .generate(12345);
     let (surface_idx, surface) = facility
@@ -80,7 +80,7 @@ fn pb2_actual_surface_panes_have_distinct_registered_groups_and_geometry() {
     assert_eq!(surface.room, "sharedassets2.assets:391249");
     let glass = data.layers.iter().position(|l| l == "Glass").unwrap() as u8;
     let rows = &data.prefabs[&format!("room:{}", surface.room)];
-    let (mut map, missing) = pb2_map_objects(&facility, &templates);
+    let (mut map, missing) = map_objects(&facility, &templates);
     assert!(
         !missing
             .iter()

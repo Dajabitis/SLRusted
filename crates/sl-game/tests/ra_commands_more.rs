@@ -5320,7 +5320,7 @@ fn pb2_doortp_checkpoint_a_and_b_reach_distinct_generated_doors() {
         let templates =
             sl_proto::Templates::load(&f.schema, &root.join("world/identities.json")).unwrap();
         let facility = generator.generate(seed);
-        let (map, missing) = sl_game::map::pb2_map_objects(&facility, &templates);
+        let (map, missing) = sl_game::map::map_objects(&facility, &templates);
         assert!(missing.is_empty(), "seed={seed}: {missing:?}");
         let mut owners = HashMap::new();
         let mut anchors = Vec::new();

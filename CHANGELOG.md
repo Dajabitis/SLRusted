@@ -1,5 +1,17 @@
 # Changelog
 
+## Physics, SCP-1509 and flamingos from the original's beta · unpublished, 2026-12-31
+
+- Walking on steep slopes and against steep faces, the ground of the surface, and how items bounce and spin are closer to the game.
+- An item thrown at a window damages the window it hits, not another one of the same room.
+- SCP-1509 reaches as far as in the game, deals 20 damage to everyone hit besides its target, and breaks glass. Its owner no longer hears a hit twice; `SLRUSTED_SCP1509_OWNER_AUDIO_QA=0` brings the second sound back.
+- A flamingo pecks whoever is closest to the middle of its view, not the nearest one, and can peck everyone who is an enemy. Pecking the air plays its animation.
+- The two checkpoints between Heavy Containment and the Entrance Zone are called `CHECKPOINT_EZ_HCZ_A` and `CHECKPOINT_EZ_HCZ_B` again. Both could get the same name.
+- The Micro-HID taken from its pedestal sounds as in the game when it is first drawn.
+- Decorations of corridors that the game leaves out where a room is in the way no longer block players there. This needs `colliders.json` made again with the new extractor; the old one works as before.
+- Players are told that the server shuts down with the message the game has for it, and have a moment to get it. Before, it was the one of a round restart.
+- On Windows, closing the console window stops the server properly, as far as Windows leaves time for it.
+
 ## More fixes taken from the original's beta · unpublished, 2026-12-31
 
 - The shotgun can be used after its draw and after a cancelled reload at the moment its animation allows it.

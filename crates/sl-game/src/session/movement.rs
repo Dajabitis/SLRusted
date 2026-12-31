@@ -2503,6 +2503,7 @@ mod tests {
             );
             let mut input = MotorSolveInput {
                 position_epoch: 0,
+                roles: 0,
                 player_incarnation: None,
                 start: [0.0, 0.96, 0.0],
                 target: None,
@@ -2556,6 +2557,7 @@ mod tests {
     ) -> Vec3 {
         let mut input = MotorSolveInput {
             position_epoch: 0,
+            roles: 0,
             player_incarnation: None,
             start: [0.0, 0.96, 0.0],
             target: None,
@@ -2652,6 +2654,7 @@ mod tests {
                 vec![(Shape::Box, floor, 0, false, 0, 0), wall]);
             let mut input = MotorSolveInput {
                 position_epoch: 0, player_incarnation: None,
+                roles: 0,
                 start: point(0.0, 0.96, 0.0), target: None,
                 capsule: Capsule { radius: 0.36, height: 1.8, step_offset: 0.22, skin_width: 0.06 },
                 center: 0.0, max_speed: 5.0_f32.sqrt(), jump_speed: 4.9, slope_limit: 45.0,

@@ -1,5 +1,6 @@
 //! Synthetic Unity vs production SLRusted Dynamics. No game/server process.
 //! Args: <discrete.csv> <inventory.csv> [pb2-colliders.json | --matrix | --friction-lock]
+#![allow(clippy::excessive_precision)] // Values as Unity printed them.
 use sl_physics::{
     data::{ColliderData, ColliderFile, ContactSettings, DynamicsData, ShapeData, WorldBuilder},
     dynamics::{Dynamics, Material, Motion, RigidBodyData},
