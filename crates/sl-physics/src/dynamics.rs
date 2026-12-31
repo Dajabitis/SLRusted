@@ -4,6 +4,8 @@
 pub mod adaptive;
 mod contact_trace;
 mod contacts;
+#[cfg(feature = "experimental-ordinary-box-soft-ccd")]
+mod experimental_soft_ccd;
 mod free_fall;
 mod geometry;
 mod pickup_sleep;
@@ -1961,6 +1963,8 @@ impl Dynamics {
                 }
             }
             self.clamp_angular_velocities(&mut angular_damping_overrides);
+            #[cfg(feature = "experimental-ordinary-box-soft-ccd")]
+            experimental_soft_ccd::prepare(self);
             pickup_sleep::prepare(self, &mut energy_sleep_overrides);
             for &net_id in &self.watched {
                 let Some(motion) = self.motion(net_id).filter(|motion| !motion.sleeping) else {
@@ -2454,6 +2458,153 @@ mod tests {
 
     fn world() -> PhysicsWorld {
         world_with_executor(None)
+    }
+
+    #[cfg(feature = "experimental-ordinary-box-soft-ccd")]
+    fn experimental_cuboid_world() -> PhysicsWorld {
+        let mut map = world();
+        let sim = map.dynamics_mut().unwrap();
+        let settings = inventory_contact_settings();
+        sim.contact_settings = Some(settings);
+        sim.world.integration_parameters.num_solver_iterations =
+            settings.solver_iterations as usize;
+        sim.world.integration_parameters.num_internal_pgs_iterations =
+            settings.solver_velocity_iterations as usize;
+        sim.world
+            .integration_parameters
+            .normalized_prediction_distance = settings.contact_offset * 2.0;
+        sim.world
+            .integration_parameters
+            .normalized_max_corrective_velocity = settings.max_depenetration_velocity;
+        let part = &mut sim.prototypes.get_mut(&(ASSET, None)).unwrap().parts[0];
+        part.builder.shape = r::SharedShape::cuboid(0.1, 0.1, 0.1);
+        part.volume = part.builder.shape.mass_properties(1.0).mass();
+        map
+    }
+
+    #[cfg(feature = "experimental-ordinary-box-soft-ccd")]
+    #[test]
+    fn experimental_box_soft_ccd_retains_hard_ccd_and_uses_actual_step_prediction() {
+        let mut map = experimental_cuboid_world();
+        let sim = map.dynamics_mut().unwrap();
+        let motion = Motion {
+            velocity: [3.0, 0.0, 0.0],
+            ..Motion::at([0.0, 2.0, 0.0], ROTATION)
+        };
+        assert!(sim.spawn_item(ID, ASSET, motion, Some(1.0), true, None));
+        let handle = sim.items[&ID];
+        experimental_soft_ccd::prepare(sim);
+        let dt = sim.world.integration_parameters.dt;
+        let expected = (3.0 + sim.world.gravity.length() * dt) * dt;
+        assert!((sim.world.bodies[handle].soft_ccd_prediction() - expected).abs() < 1e-6);
+        assert!(sim.world.bodies[handle].is_ccd_enabled());
+        sim.world.bodies[handle].set_linvel([0.01, 0.0, 0.0].into(), true);
+        experimental_soft_ccd::prepare(sim);
+        assert_eq!(sim.world.bodies[handle].soft_ccd_prediction(), 0.0);
+        assert!(sim.world.bodies[handle].is_ccd_enabled());
+    }
+
+    #[cfg(feature = "experimental-ordinary-box-soft-ccd")]
+    #[test]
+    fn experimental_box_soft_ccd_excludes_other_motion_paths() {
+        for variant in ["sphere", "compound", "pure_drop", "watched", "projectile"] {
+            let mut map = match variant {
+                "sphere" => world(),
+                "compound" => world_with_three_part_pickup(),
+                _ => experimental_cuboid_world(),
+            };
+            let sim = map.dynamics_mut().unwrap();
+            let motion = Motion {
+                velocity: if variant == "pure_drop" {
+                    [0.; 3]
+                } else {
+                    [3., 0., 0.]
+                },
+                ..Motion::at([0., 2., 0.], ROTATION)
+            };
+            let spawned = if variant == "projectile" {
+                sim.spawn_thrown_projectile(ID, ASSET, motion, 1.)
+            } else if variant == "pure_drop" {
+                sim.spawn_inventory_drop(ID, ASSET, motion, Some(1.), None)
+            } else {
+                sim.spawn_item(ID, ASSET, motion, Some(1.), true, None)
+            };
+            assert!(spawned);
+            if variant == "watched" {
+                sim.watch(ID);
+            }
+            experimental_soft_ccd::prepare(sim);
+            assert_eq!(
+                sim.world.bodies[sim.items[&ID]].soft_ccd_prediction(),
+                0.0,
+                "{variant}"
+            );
+        }
+    }
+
+    #[cfg(feature = "experimental-ordinary-box-soft-ccd")]
+    #[test]
+    fn experimental_box_soft_ccd_keeps_fast_wall_and_floor_support() {
+        let mut map = experimental_cuboid_world();
+        let sim = map.dynamics_mut().unwrap();
+        assert!(sim.spawn_item(
+            ID,
+            ASSET,
+            Motion {
+                velocity: [30., 0., 0.],
+                ..Motion::at([0., 0.35, 0.], ROTATION)
+            },
+            Some(1.),
+            true,
+            None
+        ));
+        let handle = sim.items[&ID];
+        let mut updates = Vec::new();
+        for tick in 1..=250 {
+            sim.advance(STEP, &mut updates);
+            let motion = sim.motion(ID).unwrap();
+            assert!(
+                motion.position[0] < 1.9 && motion.position[1] > 0.04,
+                "wall/floor tick{tick}: {motion:?}"
+            );
+            assert!(sim.world.bodies[handle].is_ccd_enabled());
+        }
+    }
+
+    #[cfg(feature = "experimental-ordinary-box-soft-ccd")]
+    #[test]
+    fn experimental_box_soft_ccd_keeps_moving_pickup_stack_support() {
+        let mut map = experimental_cuboid_world();
+        let sim = map.dynamics_mut().unwrap();
+        assert!(sim.spawn_inventory_drop(
+            ID,
+            ASSET,
+            Motion::at([0., 0.12, 0.], ROTATION),
+            Some(1.),
+            None
+        ));
+        assert!(sim.spawn_item(
+            ID + 1,
+            ASSET,
+            Motion {
+                velocity: [0., -3., 0.],
+                ..Motion::at([0., 0.8, 0.], ROTATION)
+            },
+            Some(1.),
+            true,
+            None
+        ));
+        let mut updates = Vec::new();
+        for tick in 1..=250 {
+            sim.advance(STEP, &mut updates);
+            for id in [ID, ID + 1] {
+                let m = sim.motion(id).unwrap();
+                assert!(
+                    m.position[1] > 0.04,
+                    "pickup {id} sank below floor tick{tick}: {m:?}"
+                );
+            }
+        }
     }
 
     #[test]
