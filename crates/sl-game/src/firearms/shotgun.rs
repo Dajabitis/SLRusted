@@ -74,6 +74,8 @@ pub struct Template {
     pattern_overrides: Vec<(i64, Pattern)>,
     /// The first-draw pump (`DBB_pickup`): Pump, then Equip + Stop.
     pickup: Sequence,
+    /// Handling-layer draw for an already chambered or completely empty item.
+    equip: Sequence,
     /// The scheduled pump clip (`DBB_pump`).
     pump: Sequence,
     reload_start: Sequence,
@@ -81,12 +83,15 @@ pub struct Template {
     load_two: Sequence,
     load_one_full_exit: f32,
     load_two_full_exit: f32,
+    load_one_cancel_exit: f32,
+    load_two_cancel_exit: f32,
     reload_end: Sequence,
     reload_pickup: Option<Sequence>,
     unload_start: Sequence,
     unload_start_exit: f32,
     unload_loop: Sequence,
     unload_empty_exit: f32,
+    unload_cancel_exit: f32,
     unload_end: Sequence,
     audio: Option<AudioTemplate>,
     /// Registered gunshot indices by remaining chamber count (`_shotClipPerBarrelIndex`).
@@ -202,7 +207,7 @@ impl Template {
             sequence.length = (sequence.length - offset) / pickup.speed;
             Some(sequence)
         });
-        let load_full_exit = |name| {
+        let load_exit = |name, parameter: &str| {
             raw.animator.as_ref()?.layers.iter().find_map(|layer| {
                 let from = layer.states.iter().find(|state| state.name == name)?;
                 let end = layer
@@ -216,7 +221,7 @@ impl Template {
                             && transition.has_exit_time
                             && (0.0..=1.0).contains(&transition.exit_time)
                             && transition.conditions.iter().any(|condition| {
-                                condition.param == "LoadableAmmo"
+                                condition.param == parameter
                                     && condition.matches(0.0)
                                     && !condition.matches(1.0)
                             })
@@ -224,7 +229,7 @@ impl Template {
                     .map(|transition| transition.exit_time)
             })
         };
-        let unload_exit = |from: &str, to: &str, require_empty: bool| {
+        let unload_exit = |from: &str, to: &str, parameter: Option<&str>| {
             raw.animator.as_ref()?.layers.iter().find_map(|layer| {
                 let from = layer.states.iter().find(|state| state.name == from)?;
                 let to = layer.states.iter().find(|state| state.name == to)?;
@@ -234,9 +239,9 @@ impl Template {
                         transition.destination_state == Some(to.index)
                             && transition.has_exit_time
                             && (0.0..=1.0).contains(&transition.exit_time)
-                            && if require_empty {
+                            && if let Some(parameter) = parameter {
                                 transition.conditions.iter().any(|condition| {
-                                    condition.param == "ChamberedAmmo"
+                                    condition.param == parameter
                                         && condition.matches(0.0)
                                         && !condition.matches(1.0)
                                 })
@@ -266,18 +271,26 @@ impl Template {
             pattern,
             pattern_overrides,
             pickup: by_name("DBB_pickup")?,
+            equip: by_name("DBB_equip")?,
             pump: by_name("DBB_pump")?,
             reload_start: by_name("DBB_reloadStart")?,
             load_one: by_name("DBB_loadOne")?,
             load_two: by_name("DBB_loadTwo")?,
-            load_one_full_exit: load_full_exit("DBB_loadOne").unwrap_or(1.0),
-            load_two_full_exit: load_full_exit("DBB_loadTwo")?,
+            load_one_full_exit: load_exit("DBB_loadOne", "LoadableAmmo").unwrap_or(1.0),
+            load_two_full_exit: load_exit("DBB_loadTwo", "LoadableAmmo")?,
+            load_one_cancel_exit: load_exit("DBB_loadOne", "Reload")?,
+            load_two_cancel_exit: load_exit("DBB_loadTwo", "Reload")?,
             reload_end: by_name("DBB_reloadEnd")?,
             reload_pickup,
             unload_start: by_name("DBB_unload_start")?,
-            unload_start_exit: unload_exit("DBB_unload_start", "DBB_unload_loop", false)?,
+            unload_start_exit: unload_exit("DBB_unload_start", "DBB_unload_loop", None)?,
             unload_loop: by_name("DBB_unload_loop")?,
-            unload_empty_exit: unload_exit("DBB_unload_loop", "DBB_unload_end", true)?,
+            unload_empty_exit: unload_exit(
+                "DBB_unload_loop",
+                "DBB_unload_end",
+                Some("ChamberedAmmo"),
+            )?,
+            unload_cancel_exit: unload_exit("DBB_unload_loop", "DBB_unload_end", Some("Unload"))?,
             unload_end: by_name("DBB_unload_end")?,
             audio,
             shot_clips,
@@ -415,13 +428,15 @@ pub struct State {
     pump_delay: f32,
     pump_remaining: f32,
     pump_scheduled: bool,
-    /// The pump clip currently animating (its `Pump` event chambers shells).
+    /// Handling-layer pickup, equip, or scheduled pump clip.
     pump_job: Option<Job>,
+    /// `EventBasedEquipperModule.IsBusy` until the authored Equip callback.
+    draw_busy: bool,
     /// The reload/unload state machine (`DBB_reloadStart` → loop → end).
     reload: Option<ReloadJob>,
     /// One Stop from this reload may arrive after natural completion.
     late_stop_pending: bool,
-    /// `_postCancelLimiter`: reload requests are ignored until this time after a cancel.
+    /// `_postCancelLimiter`: reload requests are ignored after the actual STOP RPC.
     post_cancel_until: f64,
     loadable_sent: i32,
     last_update: Option<f64>,
@@ -432,6 +447,9 @@ pub struct State {
 struct ReloadJob {
     unloading: bool,
     cancelled: bool,
+    /// A looping state's exit is evaluated once per loop; STOP after that
+    /// threshold waits for the next loop's authored exit, not an instant jump.
+    cancel_wait_next_loop: bool,
     stage: Stage,
     started: f64,
     speed: f32,
@@ -447,6 +465,17 @@ enum Stage {
     UnloadLoop,
     End,
     ReloadPickup,
+}
+
+impl ReloadJob {
+    fn cancel_exit(&self, tmpl: &Template) -> Option<f32> {
+        match self.stage {
+            Stage::LoadOne => Some(tmpl.load_one_cancel_exit),
+            Stage::LoadTwo => Some(tmpl.load_two_cancel_exit),
+            Stage::UnloadLoop => Some(tmpl.unload_cancel_exit),
+            _ => None,
+        }
+    }
 }
 
 impl State {
@@ -529,17 +558,10 @@ impl State {
         self.pump_remaining <= 0.0 && !self.pump_scheduled
     }
 
-    /// The first-draw pump (`DBB_pickup`) chambers the first shells; unlike a mid-fight
-    /// pump it does not block aiming (`EventBasedEquipperModule.Equip` fires mid-clip).
-    fn drawing(&self) -> bool {
-        self.pump_job
-            .as_ref()
-            .is_some_and(|j| j.kind == JobKind::Pickup)
-    }
-
-    /// `PumpActionModule.IsBusy` plus the reloader.
+    /// `PumpActionModule.IsBusy`, the equipper and the reloader.
     pub fn busy(&self) -> bool {
-        (!self.pump_idle() && !self.drawing())
+        self.draw_busy
+            || !self.pump_idle()
             || self.shot_cooldown > 0.0
             || !self.queue.is_empty()
             || self.reload.is_some()
@@ -602,7 +624,7 @@ impl State {
         table: &AttachmentTable,
         serial: u16,
         code: u32,
-        _scp1853: u8,
+        ctx: &OwnerContext,
         now: f64,
         out: &mut Vec<Effect>,
     ) {
@@ -610,22 +632,30 @@ impl State {
         self.last_update = Some(now);
         out.push(tmpl.magazine_sync(serial, self.magazine));
         out.push(tmpl.resync_rpc(self.chambered, self.cocked));
-        // The Handling layer's Selector: an empty chamber with tube ammo plays DBB_pickup,
-        // whose Pump event chambers the first shells (speed 1, no rate parameter).
-        if self.chambered == 0 && self.magazine_ammo() > 0 && self.pump_job.is_none() {
-            self.pump_job = Some(Job {
-                kind: JobKind::Pickup,
-                started: now,
-                speed: 1.0,
-                rate_parameter: RateParameter::Constant,
-                sequence: tmpl.pickup.clone(),
-                next: 0,
-                chamber_after: false,
-            });
-            // While the pickup pumps, the mechanism is busy.
-            self.pump_remaining = tmpl.pickup.length;
-        }
-        let _ = (table, code);
+        // Handling/Selector chooses pickup only when chamber empty and tube
+        // loaded; otherwise it chooses equip. Neither sets the pump timer.
+        // The handling animation's Equip event gates ordinary actions.
+        let (sequence, speed, rate_parameter) = if self.chambered == 0 && self.magazine_ammo() > 0 {
+            (&tmpl.pickup, 1.0, RateParameter::Constant)
+        } else {
+            (
+                &tmpl.equip,
+                table
+                    .value_for_owner(code, param::DRAW_SPEED_MULTIPLIER, ctx)
+                    .max(0.05),
+                RateParameter::Draw,
+            )
+        };
+        self.draw_busy = sequence.has(|op| matches!(op, Op::Equip));
+        self.pump_job = Some(Job {
+            kind: JobKind::Pickup,
+            started: now,
+            speed,
+            rate_parameter,
+            sequence: sequence.clone(),
+            next: 0,
+            chamber_after: false,
+        });
     }
 
     pub fn on_holstered(&mut self, tmpl: &Template, _serial: u16, out: &mut Vec<Effect>) {
@@ -634,6 +664,7 @@ impl State {
         self.pump_remaining = 0.0;
         self.pump_delay = 0.0;
         self.pump_job = None;
+        self.draw_busy = false;
         self.queue.clear();
         self.late_stop_pending = false;
         if let Some(job) = self.reload.take() {
@@ -643,7 +674,16 @@ impl State {
                     unloading: job.unloading,
                 });
             }
-            out.push(tmpl.reloader_rpc(reloader::STOP, To::All));
+            self.emit_stop(tmpl, self.last_update.unwrap_or_default(), out);
+        }
+    }
+
+    /// The stock STOP RPC calls OnStopReloadingAndUnloading, where the
+    /// limiter registers only if ready (including a natural animation stop).
+    fn emit_stop(&mut self, tmpl: &Template, now: f64, out: &mut Vec<Effect>) {
+        out.push(tmpl.reloader_rpc(reloader::STOP, To::All));
+        if now >= self.post_cancel_until {
+            self.post_cancel_until = now + POST_CANCEL_LIMIT;
         }
     }
 
@@ -705,21 +745,19 @@ impl State {
                 reloader::STOP => {
                     // `AnimationToggleableReloaderModule`: the client cancels on Shoot/Zoom.
                     if let Some(job) = &mut self.reload {
-                        if !matches!(job.stage, Stage::End | Stage::ReloadPickup) {
+                        if !job.cancelled && !matches!(job.stage, Stage::End | Stage::ReloadPickup)
+                        {
                             job.cancelled = true;
                             out.push(Effect::ReloadPhase {
                                 phase: 2,
                                 unloading: job.unloading,
                             });
-                            job.stage = Stage::End;
-                            job.sequence = if job.unloading {
-                                tmpl.unload_end.clone()
-                            } else {
-                                tmpl.reload_end.clone()
-                            };
-                            job.started = now;
-                            job.next = 0;
-                            self.post_cancel_until = now + POST_CANCEL_LIMIT;
+                            // CMD Stop clears Reload/Unload flags but leaves the
+                            // current Animator state playing until its authored exit.
+                            if let Some(exit) = job.cancel_exit(tmpl) {
+                                let elapsed = (now - job.started).max(0.0) as f32 * job.speed;
+                                job.cancel_wait_next_loop = elapsed > exit * job.sequence.length;
+                            }
                         }
                         self.late_stop_pending = false;
                     } else if !std::mem::take(&mut self.late_stop_pending) {
@@ -764,7 +802,7 @@ impl State {
             if !allowed {
                 out.push(tmpl.reloader_rpc(reloader::REQUEST_REJECTED, To::Owner));
                 if self.reload.is_none() {
-                    out.push(tmpl.reloader_rpc(reloader::STOP, To::All));
+                    self.emit_stop(tmpl, now, out);
                 }
                 return Ok(true);
             }
@@ -781,6 +819,7 @@ impl State {
             self.reload = Some(ReloadJob {
                 unloading: !reload,
                 cancelled: false,
+                cancel_wait_next_loop: false,
                 stage: Stage::Start,
                 started: now,
                 speed,
@@ -819,13 +858,9 @@ impl State {
         serial: u16,
         bank: &mut dyn AmmoBank,
         out: &mut Vec<Effect>,
-        reload_event: bool,
     ) {
-        // PB1 only suppresses Pump during the reloader on the client prediction
-        // path. The server must process Pump events from either reload-layer clip.
-        if self.reload.is_some() && !reload_event {
-            return;
-        }
+        // The stock Pump suppresses prediction during reload on the client
+        // only; the server executes every authored Pump event.
         // Pump invokes the authored callbacks for each fired shell before it
         // updates the two ammo containers. Do not drop live refunded shells.
         for slot in tmpl
@@ -1031,8 +1066,18 @@ impl State {
         }
         // The pump clip's `Pump` event.
         if let Some(job) = &mut self.pump_job {
+            if job.rate_parameter == RateParameter::Draw {
+                job.change_speed(
+                    now,
+                    table
+                        .value_for_owner(code, param::DRAW_SPEED_MULTIPLIER, ctx)
+                        .max(0.05),
+                );
+            }
             let elapsed = job.elapsed(now);
             let mut pumps = 0;
+            let mut equipped = false;
+            let mut stop = false;
             while let Some(&(t, op)) = job.sequence.events.get(job.next) {
                 if t > elapsed {
                     break;
@@ -1040,6 +1085,8 @@ impl State {
                 job.next += 1;
                 match op {
                     Op::Pump => pumps += 1,
+                    Op::Equip => equipped = true,
+                    Op::Stop => stop = true,
                     Op::Audio { path_id, quiet } => {
                         if let Some(audio) = &tmpl.audio
                             && let Some(effect) = audio.event_clip(path_id, quiet, job.speed)
@@ -1054,12 +1101,19 @@ impl State {
                 self.pump_job = None;
             }
             for _ in 0..pumps {
-                self.pump(tmpl, serial, bank, out, false);
+                self.pump(tmpl, serial, bank, out);
+            }
+            if equipped {
+                self.draw_busy = false;
+            }
+            if stop {
+                self.emit_stop(tmpl, now, out);
             }
         }
         self.update_reload(tmpl, table, serial, code, bank, ctx, now, out);
         // `UpdateServer`: dequeue a shot when nothing else is busy and the pump is idle.
-        if self.reload.is_none() && self.pump_idle() && self.shot_cooldown <= 0.0 {
+        if self.reload.is_none() && !self.draw_busy && self.pump_idle() && self.shot_cooldown <= 0.0
+        {
             while let Some(backtrack) = self.queue.pop_front() {
                 if now - backtrack.created >= SHOT_TIMEOUT {
                     continue;
@@ -1132,11 +1186,17 @@ impl State {
                 job.next = 0;
             }
             let elapsed = (now - job.started).max(0.0) as f32 * job.speed;
+            let cancel_exit = if job.cancelled && !job.cancel_wait_next_loop {
+                job.cancel_exit(tmpl).map(|exit| exit * job.sequence.length)
+            } else {
+                None
+            };
+            let event_elapsed = cancel_exit.map_or(elapsed, |exit| elapsed.min(exit));
             let mut insertions: Vec<i32> = Vec::new();
             let mut pumps = 0;
             let mut stopped = false;
             while let Some(&(t, op)) = job.sequence.events.get(job.next) {
-                if t > elapsed {
+                if t > event_elapsed {
                     break;
                 }
                 job.next += 1;
@@ -1186,13 +1246,7 @@ impl State {
                 }
             }
             for _ in 0..pumps {
-                self.pump(
-                    tmpl,
-                    serial,
-                    bank,
-                    out,
-                    matches!(stage, Stage::UnloadLoop | Stage::ReloadPickup),
-                );
+                self.pump(tmpl, serial, bank, out);
             }
             let chambered = if pumps > 0 { self.chambered } else { chambered };
             let tube = if pumps > 0 {
@@ -1216,7 +1270,7 @@ impl State {
                         unloading,
                     });
                 }
-                out.push(tmpl.reloader_rpc(reloader::STOP, To::All));
+                self.emit_stop(tmpl, now, out);
                 if !unloading && chambered == 0 && tube > 0 {
                     self.pump_job = Some(Job {
                         kind: JobKind::Pickup,
@@ -1230,6 +1284,19 @@ impl State {
                     self.pump_remaining = tmpl.pickup.length;
                 }
                 return;
+            }
+            // The user released the animation flag with STOP; its pending
+            // events still happened up to the exact authored exit threshold.
+            if looped && cancel_exit.is_some_and(|exit| elapsed >= exit) {
+                job.stage = Stage::End;
+                job.sequence = if unloading {
+                    tmpl.unload_end.clone()
+                } else {
+                    tmpl.reload_end.clone()
+                };
+                job.next = 0;
+                job.started = now;
+                continue;
             }
             // The unload loop's empty-chamber transition fires before the clip
             // ends. Check it after this iteration's authoritative Pump event.
@@ -1263,13 +1330,26 @@ impl State {
                 continue;
             }
             if finished && (stage == Stage::Start || looped) {
-                let (next_stage, sequence) = if unloading {
+                let (next_stage, sequence) = if job.cancelled && job.cancel_wait_next_loop {
+                    // Already passed the conditional exit in this looping state.
+                    // Keep the same state through the next threshold.
+                    job.cancel_wait_next_loop = false;
+                    (
+                        stage,
+                        match stage {
+                            Stage::LoadOne => &tmpl.load_one,
+                            Stage::LoadTwo => &tmpl.load_two,
+                            Stage::UnloadLoop => &tmpl.unload_loop,
+                            _ => unreachable!("cancel wait is only set for looping stages"),
+                        },
+                    )
+                } else if unloading {
                     if stage == Stage::Start || chambered > 0 || tube > 0 {
                         (Stage::UnloadLoop, &tmpl.unload_loop)
                     } else {
                         (Stage::End, &tmpl.unload_end)
                     }
-                } else if loadable == 0 {
+                } else if job.cancelled || loadable == 0 {
                     (Stage::End, &tmpl.reload_end)
                 } else if loadable == 1 || stage == Stage::LoadOne {
                     (Stage::LoadOne, &tmpl.load_one)
@@ -1290,7 +1370,7 @@ impl State {
                         unloading,
                     });
                 }
-                out.push(tmpl.reloader_rpc(reloader::STOP, To::All));
+                self.emit_stop(tmpl, now, out);
                 // `DBB_reloadEnd` chains into the first-draw pump when nothing is chambered.
                 if !unloading && chambered == 0 && tube > 0 {
                     self.schedule_pumping(tmpl, table, code, ctx, 0, out);
@@ -1407,6 +1487,10 @@ mod tests {
         assert!(early.iter().any(|e| matches!(e, Effect::Rpc { to: To::Owner, payload } if payload == &[7, reloader::REQUEST_REJECTED])));
         assert!(s.reload.is_none());
 
+        assert!((s.post_cancel_until - 1.099).abs() < 1e-6);
+        // Separate successful pump-timer scenario from the rejected command's
+        // stock post-STOP rate limiter.
+        s.post_cancel_until = 0.0;
         s.pump_remaining = 0.0;
         let admitted = reload_command(&mut s, &template, 0.401, &mut bank);
         assert!(admitted.iter().any(|e| matches!(
@@ -1471,7 +1555,7 @@ mod tests {
         assert!(!out.iter().any(|e| matches!(e, Effect::Shot(_))));
         assert_eq!(s.spent_shells, 0);
         out.clear();
-        s.pump(&tmpl, 1, &mut EmptyReserve, &mut out, false);
+        s.pump(&tmpl, 1, &mut EmptyReserve, &mut out);
         assert_eq!((s.chambered, s.magazine_ammo()), (2, 0));
         assert!(
             !out.iter()
@@ -1507,7 +1591,7 @@ mod tests {
                     .any(|e| matches!(e, Effect::DropMagazineClutter { .. }))
             );
             out.clear();
-            s.pump(&tmpl, 1, &mut bank, &mut out, false);
+            s.pump(&tmpl, 1, &mut bank, &mut out);
             let count = out
                 .iter()
                 .take_while(|e| matches!(e, Effect::DropMagazineClutter { sync_id: 6 }))
@@ -1520,7 +1604,7 @@ mod tests {
                 Effect::Rpc { payload: tube, .. }
             ] if chamber == &[2, msg::RESYNC_ONE, 2, 2] && tube.first() == Some(&11)));
             out.clear();
-            s.pump(&tmpl, 1, &mut bank, &mut out, false);
+            s.pump(&tmpl, 1, &mut bank, &mut out);
             assert!(
                 !out.iter()
                     .any(|e| matches!(e, Effect::DropMagazineClutter { .. }))
@@ -1570,6 +1654,21 @@ mod tests {
         assert_eq!(tmpl.shell_clutter, vec![vec![6], vec![6]]);
         assert!((tmpl.load_one_full_exit - 0.8).abs() < 1e-6);
         assert!((tmpl.load_two_full_exit - 0.8).abs() < 1e-6);
+        assert!((tmpl.load_one_cancel_exit - 0.8).abs() < 1e-6);
+        assert!((tmpl.load_two_cancel_exit - 0.8).abs() < 1e-6);
+        assert!((tmpl.unload_cancel_exit - 0.58399624).abs() < 1e-6);
+        assert!(
+            tmpl.pickup
+                .events
+                .iter()
+                .any(|(t, op)| (*t - 1.44).abs() < 1e-6 && *op == Op::Equip)
+        );
+        assert!(
+            tmpl.equip
+                .events
+                .iter()
+                .any(|(t, op)| (*t - 0.48).abs() < 1e-6 && *op == Op::Equip)
+        );
         let mut s = State {
             magazine: 5,
             chambered: 2,
@@ -1581,7 +1680,7 @@ mod tests {
         pull(&mut s, &tmpl, &mut out);
         assert_eq!(s.spent_shells, 2);
         out.clear();
-        s.pump(&tmpl, 1, &mut EmptyReserve, &mut out, false);
+        s.pump(&tmpl, 1, &mut EmptyReserve, &mut out);
         assert!(matches!(
             &out[..2],
             [
@@ -1608,6 +1707,8 @@ mod tests {
             },
             load_one_full_exit: 0.8,
             load_two_full_exit: 0.8,
+            load_one_cancel_exit: 0.8,
+            load_two_cancel_exit: 0.8,
             reload_end: Sequence {
                 length: 0.4,
                 ..Sequence::default()
@@ -1623,6 +1724,7 @@ mod tests {
             reload: Some(ReloadJob {
                 unloading: false,
                 cancelled: false,
+                cancel_wait_next_loop: false,
                 stage,
                 started: 0.0,
                 speed: 1.0,
@@ -1680,6 +1782,142 @@ mod tests {
     }
 
     #[test]
+    fn shotgun_cancel_keeps_authored_pending_insertion_until_loop_exit() {
+        let tmpl = load_template();
+        let mut s = begin_load(&tmpl, Stage::LoadTwo);
+        let mut bank = Reserve(5);
+        advance(&mut s, &tmpl, 0.36, &mut bank);
+        assert_eq!((s.magazine_ammo(), bank.0), (1, 4));
+        let mut out = Vec::new();
+        stop_at(&mut s, &tmpl, 0.40, &mut out);
+        assert!(s.reload.as_ref().unwrap().cancelled);
+        assert_eq!(s.reload.as_ref().unwrap().stage, Stage::LoadTwo);
+        assert_eq!(
+            s.post_cancel_until, 0.0,
+            "STOP command only clears animation flags"
+        );
+        advance(&mut s, &tmpl, 0.66, &mut bank);
+        assert_eq!((s.magazine_ammo(), bank.0), (2, 3));
+        advance(&mut s, &tmpl, 0.79, &mut bank);
+        assert_eq!(s.reload.as_ref().unwrap().stage, Stage::LoadTwo);
+        advance(&mut s, &tmpl, 0.81, &mut bank);
+        assert_eq!(s.reload.as_ref().unwrap().stage, Stage::End);
+        advance(&mut s, &tmpl, 1.22, &mut bank);
+        assert!(s.reload.is_none());
+        assert!((s.post_cancel_until - 1.92).abs() < 1e-6);
+        assert!(reload_command(&mut s, &tmpl, 1.3, &mut bank).is_empty());
+        assert!(s.reload.is_none());
+        assert_eq!((s.magazine_ammo(), bank.0), (2, 3));
+    }
+
+    #[test]
+    fn shotgun_cancel_after_loop_exit_waits_for_next_authored_exit() {
+        let tmpl = load_template();
+        let mut s = begin_load(&tmpl, Stage::LoadTwo);
+        let mut bank = Reserve(6);
+        advance(&mut s, &tmpl, 0.9, &mut bank);
+        assert_eq!((s.magazine_ammo(), bank.0), (2, 4));
+        stop_at(&mut s, &tmpl, 0.91, &mut Vec::new());
+        advance(&mut s, &tmpl, 0.99, &mut bank);
+        assert_eq!(s.reload.as_ref().unwrap().stage, Stage::LoadTwo);
+        advance(&mut s, &tmpl, 1.0, &mut bank);
+        advance(&mut s, &tmpl, 1.67, &mut bank);
+        assert_eq!((s.magazine_ammo(), bank.0), (4, 2));
+        advance(&mut s, &tmpl, 1.81, &mut bank);
+        assert_eq!(s.reload.as_ref().unwrap().stage, Stage::End);
+    }
+
+    fn advance_equip(s: &mut State, tmpl: &Template, now: f64, bank: &mut Reserve) -> Vec<Effect> {
+        let mut out = Vec::new();
+        s.equip_update(
+            tmpl,
+            &AttachmentTable::default(),
+            &inaccuracy::Template::default(),
+            &mut inaccuracy::State::default(),
+            &audio_penalty::Template::default(),
+            &mut audio_penalty::State,
+            1,
+            crate::inventory::item::GUN_SHOTGUN,
+            0,
+            bank,
+            &OwnerContext::default(),
+            now,
+            &mut out,
+        );
+        out
+    }
+
+    #[test]
+    fn shotgun_draw_busy_follows_equip_event_not_pickup_clip_tail() {
+        let tmpl = Template {
+            reloader: 7,
+            capacity: 6,
+            barrels: 2,
+            pickup: Sequence {
+                length: 1.92,
+                events: vec![(0.8, Op::Pump), (1.44, Op::Equip), (1.44, Op::Stop)],
+                ..Sequence::default()
+            },
+            equip: Sequence {
+                length: 0.8,
+                events: vec![(0.48, Op::Equip)],
+                ..Sequence::default()
+            },
+            ..Template::default()
+        };
+        let mut s = State {
+            magazine: 5,
+            ..State::default()
+        };
+        let mut bank = Reserve(3);
+        s.on_equipped(
+            &tmpl,
+            &AttachmentTable::default(),
+            1,
+            0,
+            &OwnerContext::default(),
+            0.0,
+            &mut Vec::new(),
+        );
+        assert!(s.busy());
+        let early = reload_command(&mut s, &tmpl, 0.2, &mut bank);
+        assert!(early.iter().any(|e| matches!(e, Effect::Rpc { to: To::Owner, payload } if payload == &[7, reloader::REQUEST_REJECTED])));
+        advance_equip(&mut s, &tmpl, 0.81, &mut bank);
+        assert_eq!((s.chambered, s.magazine_ammo()), (2, 2));
+        assert!(s.busy());
+        let complete = advance_equip(&mut s, &tmpl, 1.45, &mut bank);
+        assert!(!s.busy());
+        assert!(s.pump_idle());
+        assert!(s.pump_job.is_some(), "visual tail still plays");
+        assert!(complete.iter().any(
+            |e| matches!(e, Effect::Rpc { to: To::All, payload } if payload == &[7, reloader::STOP])
+        ));
+        assert!((s.post_cancel_until - 2.15).abs() < 1e-6);
+
+        s.on_holstered(&tmpl, 1, &mut Vec::new());
+        s.on_equipped(
+            &tmpl,
+            &AttachmentTable::default(),
+            1,
+            0,
+            &OwnerContext::default(),
+            3.0,
+            &mut Vec::new(),
+        );
+        assert!(s.busy());
+        advance_equip(&mut s, &tmpl, 3.47, &mut bank);
+        assert!(s.busy());
+        let ordinary = advance_equip(&mut s, &tmpl, 3.49, &mut bank);
+        assert!(!s.busy());
+        assert!(
+            !ordinary.iter().any(
+                |e| matches!(e, Effect::Rpc { payload, .. } if payload == &[7, reloader::STOP])
+            )
+        );
+        assert_eq!((s.chambered, s.magazine_ammo(), bank.0), (2, 2, 3));
+    }
+
+    #[test]
     fn shotgun_shell_metadata_requires_all_slots_and_a_clutter_target() {
         use serde_json::json;
         let raw: RawFirearm = serde_json::from_value(json!({"subcomponents": [
@@ -1715,7 +1953,7 @@ mod tests {
         };
         let mut out = Vec::new();
 
-        state.pump(&template, serial, &mut EmptyReserve, &mut out, false);
+        state.pump(&template, serial, &mut EmptyReserve, &mut out);
 
         assert_eq!((state.chambered(), state.magazine_ammo()), (2, 6));
         assert!(matches!(
@@ -1738,6 +1976,7 @@ mod tests {
             reload: Some(ReloadJob {
                 unloading: false,
                 cancelled: false,
+                cancel_wait_next_loop: false,
                 stage: Stage::End,
                 started: 1.0,
                 speed: 1.0,
@@ -1776,7 +2015,7 @@ mod tests {
                 if payload == &[template.reloader, reloader::CUSTOM, reloader::STOP_ANIMATIONS]
         ));
         assert!(state.reload.is_none());
-        assert_eq!(state.post_cancel_until, 0.0);
+        assert!((state.post_cancel_until - 2.2).abs() < 1e-6);
 
         out.clear();
         stop(&mut state, &template, &mut out);
@@ -1787,6 +2026,10 @@ mod tests {
     }
 
     fn stop(state: &mut State, template: &Template, out: &mut Vec<Effect>) {
+        stop_at(state, template, 2.0, out);
+    }
+
+    fn stop_at(state: &mut State, template: &Template, now: f64, out: &mut Vec<Effect>) {
         let handled = state
             .on_command(
                 template,
@@ -1802,7 +2045,7 @@ mod tests {
                 &mut NetworkReader::new(&[reloader::STOP]),
                 &mut EmptyReserve,
                 &OwnerContext::default(),
-                2.0,
+                now,
                 out,
             )
             .unwrap();
