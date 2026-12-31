@@ -6,7 +6,7 @@ mod table;
 
 use std::fmt::Write as _;
 
-use super::Part;
+use super::parts::Part;
 use super::plugins::Host;
 use super::recording::Report;
 use super::text::{self, percentile};

@@ -47,7 +47,7 @@ use sl_game::session::{NickCommand, Session};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use sl_game::waypoints::Waypoints;
 use sl_mapgen::{MapGenData, MapGenerator};
-use sl_metrics::spark::{Health, Part, Spark};
+use sl_metrics::spark::{Health, Piece, Spark};
 use sl_metrics::{Metrics, Probe};
 #[cfg(not(feature = "network-thread-experiment"))]
 use sl_net::driver::NetDriver;
@@ -3254,9 +3254,9 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
             .as_ref()
             .map(|_| spark::Pass::begin(frame_start, spark::plugins_ns(slforge.as_ref())));
         macro_rules! spark_mark {
-            ($part:expr) => {
+            ($piece:expr) => {
                 if let Some(pass) = &mut spark_pass {
-                    pass.mark($part, Instant::now(), spark::plugins_ns(slforge.as_ref()));
+                    pass.mark($piece, Instant::now(), spark::plugins_ns(slforge.as_ref()));
                 }
             };
         }
@@ -3681,7 +3681,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
             );
         }
 
-        spark_mark!(Part::Other);
+        spark_mark!(Piece::Other);
         let phase_start = Instant::now();
         #[cfg(feature = "profiling")]
         let _profile_net_poll = sl_profiling::begin(sl_profiling::scopes::NET_POLL);
@@ -3708,7 +3708,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
             driver.poll_receive(&mut frame)?;
         }
         metrics.record(Probe::NetPoll, phase_start.elapsed());
-        spark_mark!(Part::Network);
+        spark_mark!(Piece::Receiving);
         #[cfg(feature = "profiling")]
         drop(_profile_net_poll);
         let now = driver.now();
@@ -4802,7 +4802,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         }
 
         metrics.record(Probe::Events, phase_start.elapsed());
-        spark_mark!(Part::Messages);
+        spark_mark!(Piece::Messages);
         #[cfg(feature = "profiling")]
         drop(_profile_events);
         let phase_start = Instant::now();
@@ -4818,7 +4818,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                 .filter(|runtime| runtime.allow_publish(&runtime_owner)),
         })?;
         metrics.record(Probe::NetSend, phase_start.elapsed());
-        spark_mark!(Part::Network);
+        spark_mark!(Piece::Sending);
         #[cfg(feature = "profiling")]
         drop(_profile_net_send);
         if metrics.enabled() {
@@ -4892,7 +4892,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                     session.note_shutdown();
                     return Err(e);
                 }
-                spark_mark!(Part::Other);
+                spark_mark!(Piece::Other);
                 let mut next = match build_round(
                     &config,
                     &schema,
@@ -4914,7 +4914,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                     }
                 };
                 metrics.record(Probe::RoundBuild, build_start.elapsed());
-                spark_mark!(Part::NewRound);
+                spark_mark!(Piece::NewRound);
                 #[cfg(feature = "profiling")]
                 drop(_profile_round_build);
                 metrics.round_restarts.inc();
@@ -5002,7 +5002,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         drop(_profile_auth_fixed);
         let gameplay_due = idle.gameplay_due(Instant::now());
         let physics_was_settled = physics_settled;
-        spark_mark!(Part::Other);
+        spark_mark!(Piece::Other);
         let game_start = Instant::now();
         #[cfg(feature = "profiling")]
         let _profile_game_tick = sl_profiling::begin(sl_profiling::scopes::GAME_TICK);
@@ -5280,7 +5280,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
             measured_tps.record(Instant::now());
             let game_tick = game_start.elapsed();
             metrics.record(Probe::GameTick, game_tick);
-            spark_mark!(Part::Game);
+            spark_mark!(Piece::Game);
             spark_ticked = true;
             // A gameplay block longer than the tick period missed its deadline (the
             // same definition the telemetry snapshot uses, idle excluded: idle ticks
@@ -5654,11 +5654,11 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                 ));
             }
         }
-        spark_mark!(Part::Other);
+        spark_mark!(Piece::Other);
         if let (Some(spark), Some(pass)) = (&spark, &spark_pass) {
             let mut spark = spark.borrow_mut();
             let now = Instant::now();
-            spark.pass(pass.parts());
+            spark.pass(pass.pieces());
             if spark_ticked {
                 spark.tick(now, spark::costs(slforge.as_ref()));
             }

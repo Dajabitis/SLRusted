@@ -152,6 +152,8 @@
 
   .part { margin-top: 6px; background: color-mix(in srgb, var(--color) 13%, transparent); box-shadow: inset 4px 0 var(--color); }
   .part b, .part i:first-of-type { color: var(--color); font-weight: 600; }
+  .piece { margin-top: 4px; border-radius: 6px; background: color-mix(in srgb, var(--color) 6%, transparent); }
+  .piece > b:first-child { padding-left: 62px; font-weight: 500; }
   .group { margin: 6px 0; }
   .group > summary { border-radius: 6px; background: color-mix(in srgb, var(--color) 11%, transparent); }
   .group > summary:hover { background: color-mix(in srgb, var(--color) 18%, transparent); }
@@ -200,7 +202,7 @@
     .row { grid-template-columns: 1fr 48px 76px; padding-right: 10px; }
     .row i:nth-of-type(2) { display: none; }
     .row > b:first-child { padding-left: 30px; }
-    .group > summary > b:first-child { padding-left: 38px; }
+    .group > summary > b:first-child, .piece > b:first-child { padding-left: 38px; }
     .plugin .row > b:first-child { padding-left: 46px; }
     .moment { grid-template-columns: 66px 28px 72px minmax(0, 1fr); column-gap: 12px; }
     .moment.one { grid-template-columns: 4px 0 62px minmax(0, 1fr); }
@@ -215,7 +217,7 @@
   @media (prefers-reduced-motion: no-preference) {
     /* The page draws itself */
     svg > :is(polyline, polygon) { animation: grow 1.4s ease-out backwards; }
-    :is(.part, .group > summary, .plugin > summary) .bar span, .slow > summary .took { animation: grow 0.6s 0.15s ease-out backwards; }
+    :is(.part, .piece, .group > summary, .plugin > summary) .bar span, .slow > summary .took { animation: grow 0.6s 0.15s ease-out backwards; }
 
     /* Opening and closing */
     details::details-content {

@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use super::super::Part;
+use super::super::parts::Part;
 use super::super::plugins::{BESIDES_METHODS, Host, PluginRow, rows};
 use super::super::recording::Report;
 use super::super::text::percent;
@@ -17,7 +17,7 @@ fn parts(report: &Report) -> Vec<(Part, u64)> {
     let ran = !report.recording.usages.is_empty();
     let mut parts: Vec<(Part, u64)> = Part::ALL
         .into_iter()
-        .zip(report.recording.parts)
+        .map(|part| (part, part.time(&report.recording.pieces)))
         .filter(|(part, ns)| *ns > 0 || *part == Part::Plugins && ran)
         .collect();
     parts.sort_by_key(|(_, ns)| std::cmp::Reverse(*ns));
@@ -77,10 +77,10 @@ struct Row {
     of: u64,
 }
 
-/// The parts of the tick, the plugins by what runs them, and the methods of each.
+/// The parts of the tick, and what is in them.
 pub(super) fn tree(report: &Report) -> String {
     let recording = &report.recording;
-    let all: u64 = recording.parts.iter().sum();
+    let all: u64 = recording.pieces.iter().sum();
     let ticks = recording.ticks.len().max(1) as u64;
     let plugins = rows(&recording.usages);
     let mut out = String::new();
@@ -93,51 +93,86 @@ pub(super) fn tree(report: &Report) -> String {
         };
         let row = cells(&row, all, ticks);
         let class = class(part);
-        if part != Part::Plugins || plugins.is_empty() {
-            let _ = writeln!(out, "<div class=\"row part {class}\">{row}</div>");
+        let inside = if part == Part::Plugins {
+            hosts(&plugins, all, ticks)
+        } else {
+            pieces(report, part, ns, all, ticks)
+        };
+        let _ = if inside.is_empty() {
+            writeln!(out, "<div class=\"row part {class}\">{row}</div>")
+        } else {
+            writeln!(
+                out,
+                "<details class=\"{class}\">\n<summary class=\"row part\">{row}</summary>\n\
+                 <div class=\"in\">\n{inside}</div>\n</details>"
+            )
+        };
+    }
+    out
+}
+
+/// What a part was measured in, the longest first, if there is more than one.
+fn pieces(report: &Report, part: Part, of: u64, all: u64, ticks: u64) -> String {
+    let mut pieces = part.pieces(&report.recording.pieces);
+    pieces.sort_by_key(|(_, ns)| std::cmp::Reverse(*ns));
+    let mut out = String::new();
+    for (piece, ns) in pieces {
+        let Some((name, info)) = piece.named() else {
             continue;
-        }
+        };
+        let row = Row {
+            name: help(name, info, Side::Left),
+            ns,
+            calls: None,
+            of,
+        };
         let _ = writeln!(
             out,
-            "<details class=\"{class}\">\n<summary class=\"row part\">{row}</summary>\n<div class=\"in\">"
+            "<div class=\"row piece\">{}</div>",
+            cells(&row, all, ticks)
         );
-        let of_plugins = plugins.iter().map(|plugin| plugin.usage_ns).sum();
-        for (host, name, info) in [
-            (
-                Host::LabApi,
-                "LabAPI",
-                "Plugins made for LabAPI, and the bridge that runs them.",
-            ),
-            (Host::SlForge, "SLForge", "Plugins made for SLForge itself."),
-        ] {
-            let plugins: Vec<&PluginRow> = plugins
-                .iter()
-                .filter(|plugin| plugin.host == host)
-                .collect();
-            if plugins.is_empty() {
-                continue;
-            }
-            let ns = plugins.iter().map(|plugin| plugin.usage_ns).sum();
-            let longest = plugins.iter().map(|plugin| plugin.longest.0).max();
-            let row = Row {
-                name: help(name, info, Side::Left),
-                ns,
-                calls: Some((
-                    plugins.iter().map(|plugin| calls(plugin)).sum(),
-                    longest.unwrap_or(0),
-                )),
-                of: of_plugins,
-            };
-            let _ = writeln!(
-                out,
-                "<details class=\"group {}\">\n<summary class=\"row\">{}</summary>\n<div class=\"in\">",
-                host_class(host),
-                cells(&row, all, ticks)
-            );
-            for of_host in plugins {
-                plugin(&mut out, of_host, ns, all, ticks);
-            }
-            out.push_str("</div>\n</details>\n");
+    }
+    out
+}
+
+/// The plugins by what runs them.
+fn hosts(plugins: &[PluginRow], all: u64, ticks: u64) -> String {
+    let mut out = String::new();
+    let of_plugins = plugins.iter().map(|plugin| plugin.usage_ns).sum();
+    for (host, name, info) in [
+        (
+            Host::LabApi,
+            "LabAPI",
+            "Plugins made for LabAPI, and the bridge that runs them.",
+        ),
+        (Host::SlForge, "SLForge", "Plugins made for SLForge itself."),
+    ] {
+        let plugins: Vec<&PluginRow> = plugins
+            .iter()
+            .filter(|plugin| plugin.host == host)
+            .collect();
+        if plugins.is_empty() {
+            continue;
+        }
+        let ns = plugins.iter().map(|plugin| plugin.usage_ns).sum();
+        let longest = plugins.iter().map(|plugin| plugin.longest.0).max();
+        let row = Row {
+            name: help(name, info, Side::Left),
+            ns,
+            calls: Some((
+                plugins.iter().map(|plugin| calls(plugin)).sum(),
+                longest.unwrap_or(0),
+            )),
+            of: of_plugins,
+        };
+        let _ = writeln!(
+            out,
+            "<details class=\"group {}\">\n<summary class=\"row\">{}</summary>\n<div class=\"in\">",
+            host_class(host),
+            cells(&row, all, ticks)
+        );
+        for of_host in plugins {
+            plugin(&mut out, of_host, ns, all, ticks);
         }
         out.push_str("</div>\n</details>\n");
     }

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use super::super::Part;
+use super::super::parts::Part;
 use super::super::recording::{Report, SlowTick};
 use super::{class, clock, escape, host_class, marked, method, ms, short};
 
@@ -56,7 +56,7 @@ pub(super) fn slowest(report: &Report) -> String {
     out
 }
 
-/// Why a tick was slow: the part that took most of it, or the longest call of a plugin.
+/// Why a tick was slow: the part that took most of it, or the longest call of a plugin or piece of a part.
 struct Because {
     class: &'static str,
     text: String,
@@ -68,7 +68,7 @@ impl Because {
     fn of(tick: &SlowTick) -> Self {
         let (part, part_ns) = Part::ALL
             .into_iter()
-            .zip(tick.parts)
+            .map(|part| (part, part.time(&tick.pieces)))
             .max_by_key(|(_, ns)| *ns)
             .unwrap_or((Part::Other, 0));
         match &tick.plugin {
@@ -82,12 +82,24 @@ impl Because {
                 ns: call.ns,
                 part_ns,
             },
-            _ => Self {
-                class: class(part),
-                text: part.name().to_owned(),
-                ns: part_ns,
-                part_ns,
-            },
+            _ => {
+                let longest = part
+                    .pieces(&tick.pieces)
+                    .into_iter()
+                    .max_by_key(|(_, ns)| *ns);
+                let piece = longest.and_then(|(piece, ns)| Some((piece.named()?.0, ns)));
+                Self {
+                    class: class(part),
+                    text: match piece {
+                        Some((name, _)) => {
+                            format!("{} <span class=\"call\">{name}</span>", part.name())
+                        }
+                        None => part.name().to_owned(),
+                    },
+                    ns: piece.map_or(part_ns, |(_, ns)| ns),
+                    part_ns,
+                }
+            }
         }
     }
 }

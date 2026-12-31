@@ -4,6 +4,7 @@
 //! The game loop tells about every pass and every tick. The last minutes are always kept, and a
 //! recording can be turned on for a report. Nothing here knows players by name, id or address.
 
+mod parts;
 mod plugins;
 mod recording;
 mod report;
@@ -12,6 +13,7 @@ mod text;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+pub use parts::{Piece, Pieces};
 pub use plugins::Cost;
 use plugins::{Usage, Usages, add_usage, take_apart};
 pub use recording::Report;
@@ -26,43 +28,6 @@ const WINDOWS: [(&str, Duration); 3] = [
 ];
 /// What `spark plugins` looks back at.
 const PLUGIN_SECONDS: usize = 60;
-
-/// What a pass of the game loop was busy with. The time of plugins is not part of the others.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Part {
-    Game,
-    Messages,
-    Network,
-    Plugins,
-    /// Making the facility of the next round.
-    NewRound,
-    Other,
-}
-
-impl Part {
-    pub const ALL: [Self; 6] = [
-        Self::Game,
-        Self::Messages,
-        Self::Network,
-        Self::Plugins,
-        Self::NewRound,
-        Self::Other,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Game => "Game",
-            Self::Messages => "Messages from players",
-            Self::Network => "Network",
-            Self::Plugins => "Plugins",
-            Self::NewRound => "New round",
-            Self::Other => "Other",
-        }
-    }
-}
-
-/// Nanoseconds of each [`Part`].
-pub type Parts = [u64; Part::ALL.len()];
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Health {
@@ -91,7 +56,7 @@ pub struct Spark {
     started: Option<Instant>,
     tickrate: u32,
     /// Since the last tick.
-    parts: Parts,
+    pieces: Pieces,
     ticks: VecDeque<Tick>,
     seconds: VecDeque<Second>,
     second_started: Instant,
@@ -105,7 +70,7 @@ impl Spark {
         Self {
             started: None,
             tickrate: tickrate.max(1),
-            parts: Parts::default(),
+            pieces: Pieces::default(),
             ticks: VecDeque::new(),
             seconds: VecDeque::from([Second::default()]),
             second_started: now,
@@ -120,9 +85,9 @@ impl Spark {
     }
 
     /// A pass of the game loop, which is there several times for every tick.
-    pub fn pass(&mut self, parts: Parts) {
-        for (sum, part) in self.parts.iter_mut().zip(parts) {
-            *sum += part;
+    pub fn pass(&mut self, pieces: Pieces) {
+        for (sum, piece) in self.pieces.iter_mut().zip(pieces) {
+            *sum += piece;
         }
     }
 
@@ -131,8 +96,8 @@ impl Spark {
         take_apart(&mut costs);
         // The server may take long to start, which is not a time without ticks.
         self.started.get_or_insert(now);
-        let parts = std::mem::take(&mut self.parts);
-        let busy_ns = parts.iter().sum();
+        let pieces = std::mem::take(&mut self.pieces);
+        let busy_ns = pieces.iter().sum();
         self.ticks.push_back(Tick { at: now, busy_ns });
         let longest = WINDOWS[WINDOWS.len() - 1].1;
         while self
@@ -154,7 +119,7 @@ impl Spark {
             }
         }
         if let Some(recording) = &mut self.recording {
-            recording.tick(now, parts, &costs);
+            recording.tick(now, pieces, &costs);
             if now >= recording.ends {
                 self.stop(now);
             }
@@ -204,7 +169,7 @@ impl Spark {
             ends: now + length,
             points: Vec::new(),
             ticks: Vec::new(),
-            parts: Parts::default(),
+            pieces: Pieces::default(),
             usages: Usages::new(),
             slowest: Vec::new(),
             most_players: self.health.players,

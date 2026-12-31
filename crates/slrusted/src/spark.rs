@@ -3,13 +3,13 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use sl_metrics::spark::{Cost, Heading, Part, Parts, Report};
+use sl_metrics::spark::{Cost, Heading, Piece, Pieces, Report};
 
 use crate::slforge::Runtime;
 
-/// Splits one pass of the game loop into parts: each mark ends the one that began at the last mark.
+/// Splits one pass of the game loop into pieces: each mark ends the one that began at the last mark.
 pub(crate) struct Pass {
-    parts: Parts,
+    pieces: Pieces,
     marked: Instant,
     plugins_ns: u64,
 }
@@ -17,25 +17,25 @@ pub(crate) struct Pass {
 impl Pass {
     pub(crate) fn begin(now: Instant, plugins_ns: u64) -> Self {
         Self {
-            parts: Parts::default(),
+            pieces: Pieces::default(),
             marked: now,
             plugins_ns,
         }
     }
 
     /// `plugins_ns` is all the time plugins have ever taken. What they took since the last mark is
-    /// theirs, and the rest is of `part`.
-    pub(crate) fn mark(&mut self, part: Part, now: Instant, plugins_ns: u64) {
+    /// theirs, and the rest is of `piece`.
+    pub(crate) fn mark(&mut self, piece: Piece, now: Instant, plugins_ns: u64) {
         let took = now.saturating_duration_since(self.marked).as_nanos() as u64;
         let plugins = plugins_ns.saturating_sub(self.plugins_ns).min(took);
-        self.parts[Part::Plugins as usize] += plugins;
-        self.parts[part as usize] += took - plugins;
+        self.pieces[Piece::Plugins as usize] += plugins;
+        self.pieces[piece as usize] += took - plugins;
         self.marked = now;
         self.plugins_ns = plugins_ns;
     }
 
-    pub(crate) fn parts(&self) -> Parts {
-        self.parts
+    pub(crate) fn pieces(&self) -> Pieces {
+        self.pieces
     }
 }
 
@@ -86,15 +86,15 @@ mod tests {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
         let mut pass = Pass::begin(start, 7_000_000);
-        pass.mark(Part::Network, at(2), 7_000_000);
-        pass.mark(Part::Game, at(10), 10_000_000);
+        pass.mark(Piece::Receiving, at(2), 7_000_000);
+        pass.mark(Piece::Game, at(10), 10_000_000);
         // A clock that disagrees must not make time out of nothing.
-        pass.mark(Part::Other, at(11), 90_000_000);
-        let parts = pass.parts();
-        assert_eq!(parts[Part::Network as usize], 2_000_000);
-        assert_eq!(parts[Part::Game as usize], 5_000_000);
-        assert_eq!(parts[Part::Plugins as usize], 4_000_000);
-        assert_eq!(parts[Part::Other as usize], 0);
-        assert_eq!(parts.iter().sum::<u64>(), 11_000_000);
+        pass.mark(Piece::Other, at(11), 90_000_000);
+        let pieces = pass.pieces();
+        assert_eq!(pieces[Piece::Receiving as usize], 2_000_000);
+        assert_eq!(pieces[Piece::Game as usize], 5_000_000);
+        assert_eq!(pieces[Piece::Plugins as usize], 4_000_000);
+        assert_eq!(pieces[Piece::Other as usize], 0);
+        assert_eq!(pieces.iter().sum::<u64>(), 11_000_000);
     }
 }

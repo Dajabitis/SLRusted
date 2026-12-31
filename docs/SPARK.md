@@ -17,7 +17,7 @@ A report is one HTML file in `<app folder>/spark`. It opens in any browser, is s
 addresses of players in it.
 
 It has a chart of the tick time, where that time went, and the slowest ticks. Rows with an arrow open: Plugins to those of
-LabAPI and of SLForge, and each plugin to its methods, such as `EventHandlers.OnChangedRole()`, with how often each ran and
+LabAPI and of SLForge, Network to receiving and sending, and each plugin to its methods, such as `EventHandlers.OnChangedRole()`, with how often each ran and
 how long it took. The longest call is marked from 2 ms on, and in red from 5 ms on. Words with dots under them say what they
 mean when the pointer is on them.
 
@@ -30,6 +30,8 @@ mean when the pointer is on them.
 - **other** in a plugin of SLForge is what it took besides its methods, such as making the event that they get.
 - **LabAPI bridge** is what the bridge itself does for the LabAPI plugins. Code that is not seen as a plugin's own is in
   it too, such as what goes on after an `await`. What a Harmony patch does counts for whoever called the patched method.
+- **Network** is **receiving**, with new connections, and **sending**, with making what the players get, such as where
+  everyone is. What the server does with what it received is in **Messages from players**.
 - **Game** is not split further.
 
 ## Turning it off

@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::Parts;
+use super::parts::Pieces;
 use super::plugins::{Cost, Host, Usage, Usages, add_usage, doing, host, shown};
 use super::report::{self, Heading};
 
@@ -22,7 +22,7 @@ pub(super) struct Point {
 #[derive(Clone, Debug)]
 pub(super) struct SlowTick {
     pub(super) after: Duration,
-    pub(super) parts: Parts,
+    pub(super) pieces: Pieces,
     /// The plugin call that took longest.
     pub(super) plugin: Option<SlowCall>,
 }
@@ -37,7 +37,7 @@ pub(super) struct SlowCall {
 
 impl SlowTick {
     pub(super) fn busy_ns(&self) -> u64 {
-        self.parts.iter().sum()
+        self.pieces.iter().sum()
     }
 }
 
@@ -47,7 +47,7 @@ pub(super) struct Recording {
     pub(super) ends: Instant,
     pub(super) points: Vec<Point>,
     pub(super) ticks: Vec<u64>,
-    pub(super) parts: Parts,
+    pub(super) pieces: Pieces,
     pub(super) usages: Usages,
     pub(super) slowest: Vec<SlowTick>,
     pub(super) most_players: usize,
@@ -68,9 +68,9 @@ impl Report {
 }
 
 impl Recording {
-    pub(super) fn tick(&mut self, now: Instant, parts: Parts, costs: &[Cost]) {
+    pub(super) fn tick(&mut self, now: Instant, pieces: Pieces, costs: &[Cost]) {
         let after = now.saturating_duration_since(self.started);
-        let busy_ns: u64 = parts.iter().sum();
+        let busy_ns: u64 = pieces.iter().sum();
         // A second in which the server stood still has a point too.
         let second = after.as_secs() as usize;
         if self.points.len() <= second {
@@ -81,8 +81,8 @@ impl Recording {
         point.busy_ns += busy_ns;
         point.slowest_ns = point.slowest_ns.max(busy_ns);
         self.ticks.push(busy_ns);
-        for (sum, part) in self.parts.iter_mut().zip(parts) {
-            *sum += part;
+        for (sum, piece) in self.pieces.iter_mut().zip(pieces) {
+            *sum += piece;
         }
         for cost in costs {
             let usage = Usage {
@@ -110,7 +110,7 @@ impl Recording {
                 });
             self.slowest.push(SlowTick {
                 after,
-                parts,
+                pieces,
                 plugin,
             });
             self.slowest

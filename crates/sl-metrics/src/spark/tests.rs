@@ -13,8 +13,8 @@ fn cost(plugin: &str, operation: &str, calls: u64, total_ns: u64, max_ns: u64) -
     }
 }
 
-fn game(ns: u64) -> Parts {
-    [ns, 0, 0, 0, 0, 0]
+fn game(ns: u64) -> Pieces {
+    [ns, 0, 0, 0, 0, 0, 0]
 }
 
 /// A tick every 20 ms from `start`, so 50 TPS.
@@ -33,8 +33,8 @@ fn run(spark: &mut Spark, start: Instant, ticks: u64, busy: impl Fn(u64) -> u64,
 fn a_tick_has_the_time_of_every_pass_since_the_last_one() {
     let start = Instant::now();
     let mut spark = Spark::new(start, 60);
-    spark.pass([MS, 2 * MS, 0, 0, 0, 0]);
-    spark.pass([0, 0, 3 * MS, 0, 0, 0]);
+    spark.pass([MS, 2 * MS, 0, 0, 0, 0, 0]);
+    spark.pass([0, 0, 3 * MS, 0, 0, 0, 0]);
     spark.tick(start + Duration::from_millis(16), Vec::new());
     spark.tick(start + Duration::from_millis(32), Vec::new());
     let busy: Vec<u64> = spark.ticks.iter().map(|tick| tick.busy_ns).collect();
@@ -238,7 +238,7 @@ fn the_table_goes_from_the_tick_to_the_methods_of_a_plugin() {
     let mut spark = Spark::new(start, 50);
     spark.start(start, None).unwrap();
     for second in 1..=2 {
-        spark.pass([6 * MS, 0, 0, 4 * MS, 0, 0]);
+        spark.pass([6 * MS, 0, 0, 0, 4 * MS, 0, 0]);
         let costs = vec![
             cost("LabAPI/BetterCoin", "Events.OnDeath()", 2, 3 * MS, 2 * MS),
             cost("LabAPI/BetterCoin", "Events.Loop()", 1, MS, MS),
@@ -334,7 +334,7 @@ fn plugins_of_labapi_and_slforge_are_in_groups_of_their_own() {
     let mut spark = Spark::new(start, 50);
     spark.start(start, None).unwrap();
     for second in 1..=2 {
-        spark.pass([MS, 0, 0, 9 * MS, 0, 0]);
+        spark.pass([MS, 0, 0, 0, 9 * MS, 0, 0]);
         spark.tick(start + Duration::from_secs(second), both_hosts());
     }
     spark.stop(start + Duration::from_secs(2));
@@ -393,4 +393,35 @@ fn the_chart_names_what_a_tick_may_take_without_hiding_a_number_of_its_axis() {
     );
     assert!(label(&html).ends_with(">20"));
     assert!(html.contains(">too long</text>"));
+}
+
+#[test]
+fn the_network_opens_to_receiving_and_sending() {
+    let start = Instant::now();
+    let mut spark = Spark::new(start, 50);
+    spark.start(start, None).unwrap();
+    for second in 1..=2 {
+        spark.pass([4 * MS, 0, 2 * MS, 0, 0, 0, 0]);
+        spark.pass([0, 0, MS, 3 * MS, 0, 0, 0]);
+        spark.tick(start + Duration::from_secs(second), Vec::new());
+    }
+    spark.stop(start + Duration::from_secs(2));
+    let html = spark.take_report().unwrap().html(&Heading {
+        date: String::new(),
+        version: String::new(),
+    });
+    let text = text_of(&html);
+    assert!(
+        text.contains(
+            "|Network|60.0%|6.00 ms|Receiving|30.0%|3.00 ms|Sending|30.0%|3.00 ms|Game|40.0%|4.00 ms|"
+        ),
+        "{text}"
+    );
+    // Both together are more than the game, so they are why a tick was slow.
+    assert!(html.contains("class=\"slow network\""));
+    // The game has nothing to open.
+    assert!(html.contains("<div class=\"row part game\">"));
+    // Without anything of the network it is not there.
+    let html = report(|_| MS, &[]);
+    assert!(!html.contains("row piece"));
 }
