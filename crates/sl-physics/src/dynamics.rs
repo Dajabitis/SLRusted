@@ -676,6 +676,7 @@ impl Dynamics {
         }
         for parent in wake {
             self.world.bodies[parent].wake_up(true);
+            self.sleep_energy_times.remove(&parent);
         }
         for &(_, _, _, _, group, _) in body.local.iter().map(|p| &p.geometry) {
             if let Some(handles) = self.groups.get_mut(&group) {
@@ -882,6 +883,7 @@ impl Dynamics {
                         .and_then(r::Collider::parent)
                     {
                         self.world.bodies[parent].wake_up(true);
+                        self.sleep_energy_times.remove(&parent);
                     }
                 }
             }
@@ -978,6 +980,7 @@ impl Dynamics {
                             .and_then(r::Collider::parent)
                         {
                             self.world.bodies[parent].wake_up(true);
+                            self.sleep_energy_times.remove(&parent);
                         }
                     }
                 }
@@ -1613,12 +1616,11 @@ impl Dynamics {
 
     /// `LockerWaypoint.RevalidateAdoptedPickups` wakes retained rigid bodies.
     pub fn wake_pickup(&mut self, id: u32) {
-        if let Some(body) = self
-            .items
-            .get(&id)
-            .and_then(|&h| self.world.bodies.get_mut(h))
+        if let Some(&handle) = self.items.get(&id)
+            && let Some(body) = self.world.bodies.get_mut(handle)
         {
             body.wake_up(true);
+            self.sleep_energy_times.remove(&handle);
             self.dirty = true;
         }
     }
@@ -1643,14 +1645,14 @@ impl Dynamics {
     }
 
     pub fn teleport(&mut self, net_id: u32, position: Vec3, rotation: [f32; 4]) -> bool {
-        let Some(body) = self
-            .items
-            .get(&net_id)
-            .and_then(|&handle| self.world.bodies.get_mut(handle))
-        else {
+        let Some(&handle) = self.items.get(&net_id) else {
+            return false;
+        };
+        let Some(body) = self.world.bodies.get_mut(handle) else {
             return false;
         };
         body.set_position(pose(position, rotation), true);
+        self.sleep_energy_times.remove(&handle);
         self.dirty = true;
         true
     }
@@ -1680,11 +1682,10 @@ impl Dynamics {
         lateral_drift: [f32; 2],
     ) -> bool {
         let vertical_speed = self.world.gravity.y;
-        let Some(body) = self
-            .items
-            .get(&net_id)
-            .and_then(|&handle| self.world.bodies.get_mut(handle))
-        else {
+        let Some(&handle) = self.items.get(&net_id) else {
+            return false;
+        };
+        let Some(body) = self.world.bodies.get_mut(handle) else {
             return false;
         };
         body.set_linvel(
@@ -1692,6 +1693,7 @@ impl Dynamics {
             true,
         );
         body.set_position(pose(position, rotation), true);
+        self.sleep_energy_times.remove(&handle);
         self.dirty = true;
         true
     }
@@ -1730,10 +1732,16 @@ impl Dynamics {
     }
 
     fn dynamic_body_mut(&mut self, net_id: u32) -> Option<&mut r::RigidBody> {
-        self.world
+        let handle = *self.items.get(&net_id)?;
+        let body = self
+            .world
             .bodies
-            .get_mut(*self.items.get(&net_id)?)
-            .filter(|body| body.is_dynamic())
+            .get_mut(handle)
+            .filter(|body| body.is_dynamic())?;
+        // Gameplay impulses strongly wake the body. The authored quiet-energy
+        // timer must start over too, rather than immediately voting to sleep.
+        self.sleep_energy_times.remove(&handle);
+        Some(body)
     }
 
     /// The narrow-phase hits of the sphere against item colliders, including sleepers. A compound
@@ -3433,6 +3441,51 @@ mod tests {
         let motion = map.dynamics().unwrap().motion(ID).unwrap();
         assert!(motion.sleeping, "{motion:?}");
         assert_eq!(motion.angular_velocity, [0.0; 3]);
+    }
+
+    #[test]
+    fn inventory_explicit_wake_restarts_quiet_energy_interval() {
+        for action in 0..6 {
+            let mut map = world_with_three_part_pickup();
+            let sim = map.dynamics_mut().unwrap();
+            sim.contact_settings = Some(inventory_contact_settings());
+            assert!(sim.spawn_inventory_drop(
+                ID,
+                ASSET,
+                Motion::at([0.0, 3.0, 0.0], ROTATION),
+                Some(0.5),
+                None,
+            ));
+            let handle = sim.items[&ID];
+            sim.world.bodies[handle].set_gravity_scale(0.0, false);
+            // A quiet member of an active contact island can accrue the full
+            // energy interval without the island actually electing to sleep.
+            // Model that state independent of contact solver ordering.
+            sim.sleep_energy_times
+                .insert(handle, r::RigidBodyActivation::default_time_until_sleep());
+            match action {
+                0 => sim.wake_pickup(ID),
+                1 => assert!(sim.teleport(ID, [0.25, 3.0, 0.0], ROTATION)),
+                2 => assert!(sim.apply_impulse(ID, [0.001, 0.0, 0.0])),
+                3 => assert!(sim.apply_velocity_change(ID, [0.001, 0.0, 0.0])),
+                4 => assert!(sim.apply_velocity_change_at_point(
+                    ID,
+                    [0.001, 0.0, 0.0],
+                    [0.0, 3.0, 0.0],
+                )),
+                5 => assert!(sim.return_pocket_pickup(ID, [0.25, 3.0, 0.0], ROTATION, [0.0; 2])),
+                _ => unreachable!(),
+            }
+            assert!(
+                !sim.sleep_energy_times.contains_key(&handle),
+                "action {action} retained stale dwell"
+            );
+            advance(&mut map, 1);
+            assert!(
+                !map.dynamics().unwrap().motion(ID).unwrap().sleeping,
+                "action {action} slept immediately after waking"
+            );
+        }
     }
 
     #[test]
