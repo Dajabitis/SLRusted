@@ -55,6 +55,44 @@ def _transform_of(go):
     return None
 
 
+KEYCARD_BUTTON_SCRIPTS = {
+    "Interactables.Interobjects.DoorButtons.KeycardButton",
+    "Interactables.Interobjects.DoorButtons.CheckpointKeycardButton",
+}
+
+
+def keycard_reader_id(ex, go, identity_source: str | None) -> int | None:
+    """Only stock KeycardButton on the collider's exact GameObject and its own door."""
+    if identity_source is None:
+        return None
+    ids = []
+    for component in go.m_Component:
+        reader = component.component.deref()
+        if reader.type.name != "MonoBehaviour" or ex.script_name(reader) not in KEYCARD_BUTTON_SCRIPTS:
+            continue
+        tree = ex.typetree(reader, ex.script_name(reader))
+        if tree is None or not _has_pptr(tree.get("Target")):
+            return None
+        target = ex.pptr(reader, tree["Target"]).deref()
+        if target.type.name != "MonoBehaviour":
+            return None
+        target_game_object = ex.game_object(target)
+        if target_game_object is None:
+            return None
+        identities = [
+            c.component.deref() for c in target_game_object.m_Component
+            if c.component.deref().type.name == "MonoBehaviour"
+            and ex.script_name(c.component.deref()) == "Mirror.NetworkIdentity"
+        ]
+        if len(identities) != 1 or _key(identities[0]) != identity_source:
+            return None
+        collider_id = tree.get("ColliderId")
+        if type(collider_id) is not int or not 0 <= collider_id <= 255:
+            return None
+        ids.append(collider_id)
+    return ids[0] if len(ids) == 1 else None
+
+
 def seasonal_clutter_holders(ex, root_go, holiday_values: set) -> set:
     """Keys of the GameObjects whose subtree `ClutterSpawner` destroys on a normal (no-holiday) map.
 
@@ -286,6 +324,10 @@ class _Collector:
                 }
                 if identity is not None:
                     entry["identity_source"] = identity[1]
+                    if not entry["trigger"]:
+                        keycard_reader = keycard_reader_id(self.ex, go, identity[1])
+                        if keycard_reader is not None:
+                            entry["keycard_reader"] = keycard_reader
                 # The Chaos vehicle's trigger moves with CIVanArrive. The server does not
                 # simulate that animator, so its authored pose must never become a static kill zone.
                 if pit_killer and entry["trigger"] and "/CIVanArrive/" not in path:

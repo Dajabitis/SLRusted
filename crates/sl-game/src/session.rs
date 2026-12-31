@@ -287,6 +287,7 @@ mod firearms;
 mod flyby;
 mod grenade_actions;
 mod hitreg;
+mod thrown_keycard;
 pub mod intercom;
 mod jailbird;
 pub mod landline;

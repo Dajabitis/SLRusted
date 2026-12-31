@@ -4949,6 +4949,12 @@ fn run() -> Result<(), Box<dyn Error>> {
                         Some(&players),
                         now,
                     );
+                    session.process_thrown_keycard_contacts(
+                        &mut world,
+                        &mut driver.mirror,
+                        &mut doors,
+                        now,
+                    );
                     // `Scp106MovementModule.GetSlowdownFromCollider`: passing a closed
                     // passable door spawns what waited for it (`ServerSpawnForAllDoor`),
                     // without the door opening (and without releasing HID pedestals,
