@@ -2488,6 +2488,15 @@ mod tests {
         for (gap, separated) in [(0.03, false), (0.06, true)] {
             let mut map = experimental_cuboid_world();
             let sim = map.dynamics_mut().unwrap();
+            // This lightweight base fixture was authored without Physics contact
+            // settings; production config enables MODIFY_SOLVER_CONTACTS for
+            // cuboid patch friction. Exercise the same hook in the witness.
+            sim.contacts.legacy_patch_friction = true;
+            let part = &mut sim.prototypes.get_mut(&(ASSET, None)).unwrap().parts[0];
+            part.builder = part
+                .builder
+                .clone()
+                .active_hooks(r::ActiveHooks::MODIFY_SOLVER_CONTACTS);
             assert!(sim.spawn_item(
                 ID,
                 ASSET,
