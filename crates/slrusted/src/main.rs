@@ -66,6 +66,8 @@ mod slforge;
 mod startup_profile_arg;
 mod tick_runtime;
 mod tps;
+#[cfg(windows)]
+mod windows_shutdown_signal;
 
 const SEED_MESSAGE: &str = "MapGeneration.SeedSynchronizer+SeedMessage";
 const SERVER_SCENE_MESSAGE: &str =
@@ -2546,6 +2548,12 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut console = Console::from_args(&server_args)?;
     let _ = LOGGER.set(console.logger());
     let _ = CONSOLE_FEED.set(Mutex::new(Vec::new()));
+    #[cfg(windows)]
+    if let Err(error) = windows_shutdown_signal::install() {
+        // A non-console launcher may not support console events. The ordinary
+        // quit command still works, so do not abort an otherwise valid startup.
+        log(format!("Windows console shutdown handler unavailable: {error}"));
+    }
     if let Some(logger) = LOGGER.get() {
         logger.add_output(Box::new(|text, _| {
             if let Some(feed) = CONSOLE_FEED.get() {
@@ -5162,6 +5170,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         #[cfg(unix)]
         {
             requests.shutdown |= shutdown_signal.load(std::sync::atomic::Ordering::Relaxed);
+        }
+        #[cfg(windows)]
+        {
+            requests.shutdown |= windows_shutdown_signal::requested();
         }
         if std::mem::take(&mut requests.shutdown) {
             // Shutdown.Quit: ordinary shutdown is a separate client notice, not rr.
