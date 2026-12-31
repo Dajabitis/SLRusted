@@ -39,6 +39,22 @@ pub fn commands() -> Vec<Entry> {
                 .usage(&["%player%"]),
         ),
         Entry::new(
+            "MicroHIDMovementEffectCommand",
+            CommandDef::new("micromovementeffect", "Shows or changes a Micro-HID movement modifier.", micro_movement)
+                .usage(&["serial", "clear / isActive (bool)", "multiplier (optional)", "limit (optional)"]),
+        ),
+        Entry::new(
+            "TeleportTreeCommand",
+            CommandDef::new("tptree", "Moves SCP-2536 to the specified player.", teleport_tree)
+                .aliases(&["teleporttree"])
+                .usage(&["%player%"]),
+        ),
+        Entry::new(
+            "GrappleCommand",
+            CommandDef::new("grapple", "Makes the nearest charging SCP-953 dummy grapple a player.", grapple)
+                .usage(&["%player%"]),
+        ),
+        Entry::new(
             "LongerGrappleCommand",
             CommandDef::new(
                 "longergrapple",
@@ -1031,6 +1047,33 @@ fn give(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     }
 }
 
+fn grapple(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(error) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
+        return (false, error);
+    }
+    let Sender::Player(caller) = sender else {
+        return (false, "You must be in-game to use this command!".to_owned());
+    };
+    let target = if args.is_empty() {
+        Some(*caller)
+    } else {
+        targets::process(ctx, args, 0, false)
+            .players
+            .into_iter()
+            .next()
+    };
+    let Some(target) = target else {
+        return (false, "Provided target is not grapple-able.".to_owned());
+    };
+    match ctx
+        .session
+        .admin_grapple(target, ctx.players, ctx.world, ctx.server, ctx.now)
+    {
+        Ok(()) => (true, "Grapple initiated".to_owned()),
+        Err(error) => (false, error.to_owned()),
+    }
+}
+
 /// `LongerGrappleCommand`: the stock RA override applies on the owner thread.
 fn longer_grapple(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     if let Err(e) = ctx.check_permission(sender, perm::PLAYERS_MANAGEMENT) {
@@ -1097,6 +1140,99 @@ fn infinite_essence(_args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         }
         .to_owned(),
     )
+}
+
+fn micro_movement(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(error) = ctx.check_permission(sender, perm::GAMEPLAY_DATA) {
+        return (false, error);
+    }
+    let Some(inventory) = ctx.session.inventories_mut() else {
+        return (false, "The inventory system is unavailable.".to_owned());
+    };
+    if args.is_empty() {
+        let modifiers: std::collections::BTreeMap<_, _> = inventory
+            .microhids
+            .instances
+            .iter()
+            .filter_map(|(&serial, instance)| Some((serial, instance.speed?)))
+            .collect();
+        let mut text = "Showing the list:".to_owned();
+        for (serial, modifier) in modifiers {
+            text.push_str(&format!(
+                "\n{serial} = {} {} {}",
+                modifier.active, modifier.multiplier, modifier.limit
+            ));
+        }
+        return (true, text);
+    }
+    let [serial, action, values @ ..] = args else {
+        return not_enough("micromovementeffect", 2);
+    };
+    let Ok(serial) = serial.parse::<u16>() else {
+        return (false, "Invalid item serial.".to_owned());
+    };
+    let modifier = if action.eq_ignore_ascii_case("clear") && values.is_empty() {
+        None
+    } else {
+        let parameters = match *values {
+            [] => (Some(1.0), Some(5.4)),
+            [multiplier] => (parse_float(multiplier), Some(5.4)),
+            [multiplier, limit] => (parse_float(multiplier), parse_float(limit)),
+            _ => (None, None),
+        };
+        let (Some(active), (Some(multiplier), Some(limit))) =
+            (crate::admin::text::parse_bool(action), parameters)
+        else {
+            return (false, "Invalid Micro-HID movement modifier.".to_owned());
+        };
+        if !multiplier.is_finite() || !limit.is_finite() || multiplier < 0.0 || limit < 0.0 {
+            return (
+                false,
+                "Movement modifier values must be finite and nonnegative.".to_owned(),
+            );
+        }
+        Some(crate::microhid::SpeedModifier {
+            active,
+            multiplier,
+            limit,
+        })
+    };
+    let Some(effect) = inventory.microhids.set_speed(serial, modifier) else {
+        return (
+            false,
+            "This serial has no Micro-HID movement module.".to_owned(),
+        );
+    };
+    inventory.push_effects(
+        sl_net::world::HOST_CONNECTION,
+        serial,
+        crate::inventory::item::MICRO_HID,
+        vec![effect],
+    );
+    (true, "Done!".to_owned())
+}
+
+fn teleport_tree(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if let Err(error) = ctx.check_permission(sender, perm::GIVING_ITEMS) {
+        return (false, error);
+    }
+    if args.is_empty() {
+        return not_enough("tptree", 1);
+    }
+    let targets = targets::process(ctx, args, 0, false);
+    let Some(&target) = targets.players.first() else {
+        return (
+            false,
+            "Cannot find player! Try using the player ID!".to_owned(),
+        );
+    };
+    match ctx
+        .session
+        .admin_move_tree(target, ctx.world, ctx.server, ctx.now)
+    {
+        Ok(()) => (true, "SCP-2536 moved and gifts prepared.".to_owned()),
+        Err(error) => (false, error.to_owned()),
+    }
 }
 
 /// `GiftCommand`: keep the normal SCP-2536 selection and eligibility rules.

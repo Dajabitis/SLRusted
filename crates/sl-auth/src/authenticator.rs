@@ -52,10 +52,38 @@ pub struct ListingClient {
     http: ureq::Agent,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VerificationMode {
     Static,
     Dynamic,
+}
+
+/// Documented operator commands handled by the PB2 Central Server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OperatorCommand {
+    Verify(VerificationMode),
+    Public,
+    Private,
+    Terminate,
+}
+
+impl OperatorCommand {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Verify(_) => "verify",
+            Self::Public => "public",
+            Self::Private => "private",
+            Self::Terminate => "terminate",
+        }
+    }
+
+    fn args(self) -> &'static str {
+        match self {
+            Self::Verify(VerificationMode::Static) => "static",
+            Self::Verify(VerificationMode::Dynamic) => "dynamic",
+            _ => "",
+        }
+    }
 }
 
 impl ListingClient {
@@ -169,22 +197,32 @@ impl ListingClient {
         mode: VerificationMode,
         passcode: &str,
     ) -> Result<String, CentralError> {
+        self.send_operator_command(address, port, OperatorCommand::Verify(mode), passcode)
+    }
+
+    pub fn send_operator_command(
+        &self,
+        address: IpAddr,
+        port: u16,
+        command: OperatorCommand,
+        passcode: &str,
+    ) -> Result<String, CentralError> {
+        if !matches!(command, OperatorCommand::Verify(_)) && passcode.is_empty() {
+            return Err(CentralError::Response(
+                "a verification token is required".to_owned(),
+            ));
+        }
+        let name = command.name();
         let mut fields = vec![
             ("ip", address.to_string()),
             ("port", port.to_string()),
-            ("cmd", STANDARD.encode("verify")),
-            (
-                "args",
-                STANDARD.encode(match mode {
-                    VerificationMode::Static => "static",
-                    VerificationMode::Dynamic => "dynamic",
-                }),
-            ),
+            ("cmd", STANDARD.encode(name)),
+            ("args", STANDARD.encode(command.args())),
         ];
         if !passcode.is_empty() {
             fields.push(("passcode", passcode.to_owned()));
         }
-        self.post("centralcommands/verify.php", &fields)
+        self.post(&format!("centralcommands/{name}.php"), &fields)
     }
 
     fn post(&self, path: &str, fields: &[(&str, String)]) -> Result<String, CentralError> {
@@ -483,6 +521,9 @@ mod tests {
             r#"{"success":false,"verified":true,"token":"ignored","actions":["Restart"],"authRejected":[{"Id":"test@steam"}],"verificationChallenge":"second","verificationResponse":"two"}"#,
             r#"{"success":true,"verified":false,"actions":["RoundRestart","RefreshKey"],"authRejected":[{"Id":"test@steam","Reason":"local revocation"}]}"#,
             "Verification declined: server is not reachable.",
+            "Visibility enabled (local fixture).",
+            "Visibility disabled (local fixture).",
+            "Termination acknowledged (local fixture).",
         ];
         let mock = std::thread::spawn(move || {
             let mut requests = Vec::new();
@@ -596,7 +637,49 @@ mod tests {
             )
             .unwrap();
         assert_eq!(response, "Verification declined: server is not reachable.");
+        let operations = [
+            (
+                OperatorCommand::Public,
+                "Visibility enabled (local fixture).",
+            ),
+            (
+                OperatorCommand::Private,
+                "Visibility disabled (local fixture).",
+            ),
+            (
+                OperatorCommand::Terminate,
+                "Termination acknowledged (local fixture).",
+            ),
+        ];
+        for (command, expected) in operations {
+            assert!(
+                client
+                    .send_operator_command(request.address, request.port, command, "")
+                    .is_err()
+            );
+            assert_eq!(
+                client
+                    .send_operator_command(
+                        request.address,
+                        request.port,
+                        command,
+                        &request.passcode
+                    )
+                    .unwrap(),
+                expected
+            );
+        }
         let requests = mock.join().unwrap();
+        for ((command, _), (route, form)) in operations.into_iter().zip(&requests[5..]) {
+            assert!(route.starts_with(&format!("POST /centralcommands/{}.php ", command.name())));
+            assert_eq!(
+                form,
+                &format!(
+                    "ip=127.0.0.1&port=47984&cmd={}&args=&passcode=local-key",
+                    STANDARD.encode(command.name())
+                )
+            );
+        }
         assert!(requests[0].0.starts_with("POST /v5/authenticator.php "));
         assert!(requests[0].1.starts_with(
             "ip=127.0.0.1&players=1/20&playersList={\"objects\":[\"test@steam\"]}&newPlayers="

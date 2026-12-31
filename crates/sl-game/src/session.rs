@@ -296,6 +296,7 @@ mod microhid;
 mod movement;
 mod objectives;
 mod outlines;
+pub(crate) use outlines::AdminOutline;
 mod pit_death;
 mod pocket_dimension;
 mod scp021_j;
@@ -682,6 +683,7 @@ pub struct Session {
     pub(crate) searches: crate::pickups::Searches,
     /// The admin toys (`spawntoy`): their prefabs, searches and target damage reports.
     pub(crate) admin_toys: crate::admin_toys::AdminToys,
+    pub(crate) stripdown: Option<crate::admin::commands::stripdown::Selection>,
     /// Custom-world zones and the fog they apply (`environment::CustomZones`).
     pub(crate) custom_zones: crate::environment::CustomZones,
     /// `ServerSpecificSettingsSync`: the server settings tab and its implementation examples.
@@ -1055,6 +1057,7 @@ impl Session {
             inventories: None,
             searches: crate::pickups::Searches::with_schema(schema.clone()),
             admin_toys: crate::admin_toys::AdminToys::with_schema(schema),
+            stripdown: None,
             custom_zones: crate::environment::CustomZones::default(),
             sss: sss::Sss::default(),
             sss_permission_cache: HashMap::new(),

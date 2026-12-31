@@ -2804,7 +2804,7 @@ fn parse_flags(text: &str) -> Option<u8> {
 
 /// `ColorUtility.TryParseHtmlString` for the `#RGB`, `#RGBA`, `#RRGGBB` and `#RRGGBBAA`
 /// forms; named colours are not ported.
-fn parse_html_color(text: &str) -> Option<[f32; 4]> {
+pub(crate) fn parse_html_color(text: &str) -> Option<[f32; 4]> {
     let hex = text.trim().strip_prefix('#')?;
     let digit = |c: char| c.to_digit(16).map(|d| d as f32 / 15.0);
     let byte = |a: char, b: char| {

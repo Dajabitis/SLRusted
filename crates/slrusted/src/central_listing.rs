@@ -11,8 +11,8 @@ use std::{
 
 use sl_auth::{
     authenticator::{
-        HEARTBEAT_INTERVAL, ListingClient, ListingInfo, ListingReply, ListingRequest, PlayerObject,
-        PlayerObjects, PlayersList, VerificationMode,
+        HEARTBEAT_INTERVAL, ListingClient, ListingInfo, ListingReply, ListingRequest,
+        OperatorCommand, PlayerObject, PlayerObjects, PlayersList, VerificationMode,
     },
     central::CentralError,
 };
@@ -32,10 +32,36 @@ pub fn listing_version(schema_version: Option<&str>) -> &str {
 
 enum Work {
     Report(ListingRequest),
-    Verify {
-        mode: VerificationMode,
+    Command {
+        command: OperatorCommand,
         passcode: String,
     },
+}
+
+/// Parses only operator commands documented by Northwood, with no arbitrary endpoint forwarding.
+pub fn parse_operator_command(line: &str) -> Option<Result<OperatorCommand, &'static str>> {
+    let mut args = line.split_whitespace();
+    let name = args.next()?.strip_prefix('!')?.to_ascii_lowercase();
+    let arg = args.next();
+    let extra = args.next().is_some();
+    Some(match name.as_str() {
+        "verify" => match (arg, extra) {
+            (Some(arg), false) if arg.eq_ignore_ascii_case("static") => {
+                Ok(OperatorCommand::Verify(VerificationMode::Static))
+            }
+            (Some(arg), false) if arg.eq_ignore_ascii_case("dynamic") => {
+                Ok(OperatorCommand::Verify(VerificationMode::Dynamic))
+            }
+            _ => Err("Usage: !verify static or !verify dynamic"),
+        },
+        "public" if arg.is_none() => Ok(OperatorCommand::Public),
+        "private" if arg.is_none() => Ok(OperatorCommand::Private),
+        "terminate" if arg.is_none() => Ok(OperatorCommand::Terminate),
+        "public" | "private" | "terminate" => {
+            Err("This Central Server command does not take arguments.")
+        }
+        _ => return None,
+    })
 }
 
 pub struct Registration {
@@ -94,14 +120,15 @@ impl Registration {
                 while let Ok(item) = work.recv() {
                     let request = match item {
                         Work::Report(request) => request,
-                        Work::Verify { mode, passcode } => {
-                            match client.request_verification(address, port, mode, &passcode) {
+                        Work::Command { command, passcode } => {
+                            let name = command.name();
+                            match client.send_operator_command(address, port, command, &passcode) {
                                 Ok(reply) => {
                                     let reply = verification_message(&reply, &passcode, &contact);
-                                    super::log(format!("[verify] {reply}"));
+                                    super::log(format!("[{name}] {reply}"));
                                 }
                                 Err(error) => super::log(format!(
-                                    "Central Server verification request failed: {error}"
+                                    "Central Server command {name} failed: {error}"
                                 )),
                             }
                             continue;
@@ -163,12 +190,20 @@ impl Registration {
     }
 
     pub fn request_verification(&self, mode: VerificationMode) -> Result<(), &'static str> {
-        if !self.contact_configured {
-            return Err("Configure a Central Server contact address first.");
+        self.request_operator_command(OperatorCommand::Verify(mode))
+    }
+
+    pub fn request_operator_command(&self, command: OperatorCommand) -> Result<(), &'static str> {
+        if matches!(command, OperatorCommand::Verify(_)) {
+            if !self.contact_configured {
+                return Err("Configure a Central Server contact address first.");
+            }
+        } else if self.passcode.is_empty() {
+            return Err("Central Server command requires the local verification token.");
         }
         self.request
-            .try_send(Work::Verify {
-                mode,
+            .try_send(Work::Command {
+                command,
                 passcode: self.passcode.clone(),
             })
             .map_err(|_| "The Central Server worker is busy or unavailable.")
@@ -493,6 +528,37 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn parses_only_documented_console_operations() {
+        assert_eq!(
+            parse_operator_command(" !VeRiFy   DYNAMIC "),
+            Some(Ok(OperatorCommand::Verify(VerificationMode::Dynamic)))
+        );
+        assert_eq!(
+            parse_operator_command("!public"),
+            Some(Ok(OperatorCommand::Public))
+        );
+        assert_eq!(
+            parse_operator_command("!private"),
+            Some(Ok(OperatorCommand::Private))
+        );
+        assert_eq!(
+            parse_operator_command("!terminate"),
+            Some(Ok(OperatorCommand::Terminate))
+        );
+        assert!(
+            parse_operator_command("!public unexpected")
+                .unwrap()
+                .is_err()
+        );
+        assert!(
+            parse_operator_command("!verify static extra")
+                .unwrap()
+                .is_err()
+        );
+        assert!(parse_operator_command("!all").is_none());
     }
 
     #[test]

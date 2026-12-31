@@ -144,6 +144,78 @@ fn http_get(url: &str, limit: u64) -> Result<String, CentralError> {
     read_bounded(response.into_reader(), limit).map_err(|e| CentralError::Response(e.to_string()))
 }
 
+/// Address reported by the selected Central Server. The response is a single IP literal.
+pub fn fetch_reported_ip(config: &CentralConfig) -> Result<std::net::IpAddr, CentralError> {
+    let url = format!("{}ip.php", config.standard_url());
+    let body = http_get(&url, 128).map_err(|error| match error {
+        CentralError::Http(_) => CentralError::Http("IP lookup failed".to_owned()),
+        _ => CentralError::Response("invalid IP lookup body".to_owned()),
+    })?;
+    parse_reported_ip(&body)
+}
+
+fn parse_reported_ip(body: &str) -> Result<std::net::IpAddr, CentralError> {
+    let body = body.trim();
+    body.strip_suffix('.')
+        .unwrap_or(body)
+        .parse()
+        .map_err(|_| CentralError::Response("invalid IP address".to_owned()))
+}
+
+#[cfg(test)]
+#[test]
+fn central_ip_reply_must_be_one_address() {
+    assert_eq!(
+        parse_reported_ip("192.0.2.1.\r\n").unwrap().to_string(),
+        "192.0.2.1"
+    );
+    assert_eq!(
+        parse_reported_ip("2001:db8::1").unwrap().to_string(),
+        "2001:db8::1"
+    );
+    assert!(parse_reported_ip("192.0.2.1 192.0.2.2").is_err());
+    assert!(parse_reported_ip("unavailable").is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn central_ip_lookup_uses_the_local_mock_without_credentials() {
+    use std::{
+        io::{BufRead, BufReader},
+        net::TcpListener,
+    };
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let std::net::SocketAddr::V4(address) = socket.local_addr().unwrap() else {
+        unreachable!()
+    };
+    let worker = std::thread::spawn(move || {
+        let (mut stream, _) = socket.accept().unwrap();
+        let mut reader = BufReader::new(&mut stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(line.trim_end(), "GET /ip.php HTTP/1.1");
+        loop {
+            line.clear();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            if line == "\r\n" {
+                break;
+            }
+            assert!(!line.to_ascii_lowercase().starts_with("authorization:"));
+        }
+        stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\n192.0.2.1",
+            )
+            .unwrap();
+    });
+    let config = CentralConfig {
+        loopback: Some(address),
+        ..CentralConfig::default()
+    };
+    assert_eq!(fetch_reported_ip(&config).unwrap().to_string(), "192.0.2.1");
+    worker.join().unwrap();
+}
+
 /// `RefreshServerList`: the central servers to use, from `api`.
 pub fn fetch_server_list(config: &CentralConfig) -> Result<Vec<String>, CentralError> {
     fetch_selected_server_list(&CentralConfig {

@@ -9,8 +9,10 @@
 pub mod dummies;
 pub mod facility;
 pub mod gameplay;
+mod outline;
 pub mod players;
 pub mod shared;
+pub(crate) mod stripdown;
 pub mod toys;
 
 use super::command::{CommandDef, Registry};
@@ -87,6 +89,7 @@ pub const REMOTE_ADMIN: &[&str] = &[
     "GiveLoadoutCommand",
     "GodCommand",
     "GotoCommand",
+    "GrappleCommand",
     "HealCommand",
     "InfiniteEssenceCommand",
     "AddCandyCommand",
@@ -96,10 +99,12 @@ pub const REMOTE_ADMIN: &[&str] = &[
     "KillCommand",
     "LobbyLockCommand",
     "LongerGrappleCommand",
+    "MicroHIDMovementEffectCommand",
     "IntercomResetCommand",
     "IntercomSpeakCommand",
     "IntercomTimeoutCommand",
     "NoclipCommand",
+    "OutlineCommand",
     "OverchargeCommand",
     "OverwatchCommand",
     "PermissionsManagementCommand",
@@ -193,7 +198,6 @@ pub const GAME_CONSOLE: &[&str] = &[
     "UptimeRoundsCommand",
     "StripdownCommand",
     "AccuracyStatsCommand",
-    "AnimCullingStatsCommand",
     "ArgsCommand",
     "LineCommand",
     "DisconnectCommand",
@@ -203,6 +207,7 @@ pub const GAME_CONSOLE: &[&str] = &[
     "IpCommand",
     "ItemListCommand",
     "LennyCommand",
+    "NetworkStatusCommand",
     "PauseCullingCommand",
     "ReloadTranslationsCommand",
     "RoleListCommand",
@@ -251,6 +256,8 @@ pub fn all() -> Vec<Entry> {
     out.extend(gameplay::commands());
     out.extend(facility::commands());
     out.extend(toys::commands());
+    out.push(outline::command());
+    out.push(stripdown::command());
     out
 }
 
@@ -258,7 +265,13 @@ fn build(order: &[&str], entries: &[Entry]) -> Registry {
     let mut r = Registry::new();
     for key in order {
         if let Some(e) = entries.iter().find(|e| e.key == *key) {
-            r.register(e.def);
+            // RA has a dedicated VersionCommand. The console retains BuildInfo's alias.
+            let def = if e.key == "BuildInfoCommand" && order.contains(&"VersionCommand") {
+                e.def.aliases(&["v", "ver"])
+            } else {
+                e.def
+            };
+            r.register(def);
         }
     }
     r
@@ -349,6 +362,39 @@ mod tests {
             assert!(handlers.game_console.get(name).is_none());
             assert!(handlers.client.get(name).is_none());
         }
+    }
+
+    #[test]
+    fn pb2_command_parity_preserves_handler_scope() {
+        let handlers = Handlers::new();
+        assert_eq!(
+            handlers.remote_admin.get("version").unwrap().name,
+            "version"
+        );
+        assert_eq!(
+            handlers.game_console.get("version").unwrap().name,
+            "buildinfo"
+        );
+        assert_eq!(
+            handlers.game_console.get("netstat").unwrap().name,
+            "networkstatus"
+        );
+        assert_eq!(handlers.game_console.get("myip").unwrap().name, "ip");
+        for name in [
+            "grapple",
+            "micromovementeffect",
+            "outlineeffect",
+            "teleporttree",
+        ] {
+            assert!(handlers.remote_admin.get(name).is_some(), "{name}");
+            assert!(handlers.client.get(name).is_none());
+        }
+        let stripdown = handlers.remote_admin.get("stripdown").unwrap();
+        let subs = stripdown.subcommands.unwrap()();
+        for name in ["object", "component", "value", "print"] {
+            assert!(subs.get(name).is_some());
+        }
+        assert!(handlers.client.get("audiopoolingdebug").is_some());
     }
 
     #[test]

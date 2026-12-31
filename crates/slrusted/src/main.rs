@@ -1660,6 +1660,22 @@ const VERSION: &str = concat!(
     ")"
 );
 
+type CentralIpReply = Result<std::net::IpAddr, sl_auth::central::CentralError>;
+
+fn poll_central_ip_lookup(
+    pending: &mut Option<mpsc::Receiver<CentralIpReply>>,
+) -> Option<CentralIpReply> {
+    let result = match pending.as_ref()?.try_recv() {
+        Ok(result) => result,
+        Err(mpsc::TryRecvError::Empty) => return None,
+        Err(mpsc::TryRecvError::Disconnected) => Err(sl_auth::central::CentralError::Http(
+            "lookup worker stopped".to_owned(),
+        )),
+    };
+    *pending = None;
+    Some(result)
+}
+
 fn main() {
     if std::env::args_os()
         .nth(1)
@@ -2959,6 +2975,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         ..Default::default()
     };
     let mut requests = Requests::default();
+    let mut central_ip_lookup = None;
     let mut restart_by_admin = false;
     let mut deferred_commands: Vec<String> = Vec::new();
     let mut deferred_query_commands: Vec<sl_console::QueryCommand> = Vec::new();
@@ -3337,23 +3354,21 @@ fn run() -> Result<(), Box<dyn Error>> {
                     }
                     continue;
                 }
-                if let Some((command, mode)) = trimmed.split_once(' ')
-                    && command.eq_ignore_ascii_case("!verify")
-                    && let Some(listing) = &listing
-                {
-                    use sl_auth::authenticator::VerificationMode;
-                    let mode = match mode.trim().to_ascii_lowercase().as_str() {
-                        "static" => Some(VerificationMode::Static),
-                        "dynamic" => Some(VerificationMode::Dynamic),
-                        _ => None,
-                    };
-                    match mode {
-                        Some(mode) => {
-                            if let Err(error) = listing.request_verification(mode) {
-                                log(error);
+                if let Some(command) = central_listing::parse_operator_command(trimmed) {
+                    use sl_auth::authenticator::OperatorCommand;
+                    match (command, &listing) {
+                        (Err(error), _) => log(error),
+                        (Ok(_), None) => log("Central Server commands require Online Mode and explicit listing configuration."),
+                        (Ok(command), Some(listing)) => {
+                            let result = match command {
+                                OperatorCommand::Verify(mode) => listing.request_verification(mode),
+                                other => listing.request_operator_command(other),
+                            };
+                            match result {
+                                Ok(()) => log(format!("Central Server command {} queued.", command.name())),
+                                Err(error) => log(error),
                             }
                         }
-                        None => log("Usage: !verify static or !verify dynamic"),
                     }
                     continue;
                 }
@@ -5055,6 +5070,31 @@ fn run() -> Result<(), Box<dyn Error>> {
         {
             query.disconnect_all();
         }
+        if let Some(result) = poll_central_ip_lookup(&mut central_ip_lookup) {
+            match result {
+                Ok(ip) => log(format!("IP: {ip}")),
+                Err(error) => log(format!("Central Server IP lookup failed: {error}")),
+            }
+        }
+        if std::mem::take(&mut requests.central_ip_lookup) {
+            if central_ip_lookup.is_some() {
+                log("A Central Server IP lookup is already running.");
+            } else {
+                let (send, receive) = mpsc::sync_channel(1);
+                match std::thread::Builder::new()
+                    .name("Central IP lookup".to_owned())
+                    .spawn(move || {
+                        let result = sl_auth::central::fetch_reported_ip(
+                            &sl_auth::central::CentralConfig::default(),
+                        );
+                        let _ = send.send(result);
+                    }) {
+                    Ok(_) => central_ip_lookup = Some(receive),
+                    Err(error) => log(format!("Could not start Central Server IP lookup: {error}")),
+                }
+            }
+        }
+
         if let Some(client) = requests.query_disconnect.take()
             && let Some(query) = &query_server
         {

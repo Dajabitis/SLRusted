@@ -2,7 +2,7 @@
 //!
 //! ServerRoleSetFinalize distributes OutlineAdd after the client creates its role model.
 //! The client owns the distance fade, POV selection and model teardown; a Distance modifier
-//! has no synchronized editable values. No generic/admin outline API is exposed.
+//! has no synchronized editable values. Admin outlines use the nonspecialized wire effect.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -23,7 +23,18 @@ const ROLE_EFFECT: &str = "Effects.Outlines.RoleBasedOutlineEffect";
 const DISTANCE_MODIFIER: &str = "Effects.Outlines.OutlineModifiers.DistanceBasedOutlineModifier";
 
 #[derive(Clone, Copy)]
+pub(crate) struct AdminOutline {
+    pub priority: i32,
+    pub color: [f32; 4],
+    pub thickness: f32,
+    pub shrink: f32,
+    pub see_through_walls: bool,
+    pub fill: bool,
+}
+
+#[derive(Clone, Copy)]
 struct Profile {
+    admin: Option<AdminOutline>,
     only_role: Option<i8>,
     priority: i32,
     see_through_walls: bool,
@@ -37,6 +48,7 @@ struct Profile {
 impl Profile {
     // PB1's Scp953 role field and the classic SCP model prefabs have the same values.
     const SCP: Self = Self {
+        admin: None,
         only_role: None,
         priority: 100,
         see_through_walls: true,
@@ -103,7 +115,8 @@ impl Profile {
     fn can_send(self, recipient_role: i8, recipient_team: i32) -> bool {
         // OutlineEffect.CanBeSentTo: real SpectatorRole subclasses receive the effect so
         // their client can evaluate the selected POV later, independent of the current POV.
-        matches!(recipient_role, role::SPECTATOR | role::OVERWATCH)
+        self.admin.is_some()
+            || matches!(recipient_role, role::SPECTATOR | role::OVERWATCH)
             || self.only_role.map_or_else(
                 || recipient_team == i32::from(self.team) && self.excluded != Some(recipient_role),
                 |role| role == recipient_role,
@@ -122,7 +135,9 @@ impl Active {
     fn packed(self) -> Vec<u8> {
         let p = self.profile;
         let mut w = NetworkWriter::new();
-        let kind = if p.only_role.is_some() {
+        let kind = if p.admin.is_some() {
+            "Effects.Outlines.OutlineEffect"
+        } else if p.only_role.is_some() {
             ROLE_EFFECT
         } else {
             TEAM_EFFECT
@@ -133,6 +148,14 @@ impl Active {
             .write_i32(p.priority);
         for channel in p.color {
             w.write_f32(channel);
+        }
+        if let Some(admin) = p.admin {
+            w.write_f32(admin.thickness)
+                .write_f32(admin.shrink)
+                .write_bool(admin.see_through_walls)
+                .write_bool(admin.fill)
+                .write_i32(0);
+            return pack(message_id(ADD), w.as_bytes());
         }
         w.write_f32(10.0)
             .write_f32(0.0)
@@ -206,6 +229,7 @@ pub(super) struct Outlines {
     status_enabled: bool,
     next_id: i32,
     current: HashMap<ConnectionId, Active>,
+    admin: HashMap<ConnectionId, BTreeMap<i32, Active>>,
     status: HashMap<ConnectionId, StatusContours>,
     pending_status: BTreeMap<ConnectionId, [Option<StatusContour>; 2]>,
     ready_clients: HashSet<ConnectionId>,
@@ -226,6 +250,7 @@ impl Outlines {
             status_enabled: enabled && has(REMOVE),
             next_id: 0,
             current: HashMap::new(),
+            admin: HashMap::new(),
             status: HashMap::new(),
             pending_status: BTreeMap::new(),
             ready_clients: HashSet::new(),
@@ -246,6 +271,7 @@ impl Outlines {
     pub(super) fn retire_model(&mut self, conn: ConnectionId) {
         // Returning a CharacterModel destroys its outline controller without Remove.
         self.current.remove(&conn);
+        self.admin.remove(&conn);
         self.status.remove(&conn);
         self.pending_status.remove(&conn);
     }
@@ -359,6 +385,105 @@ impl Outlines {
 }
 
 impl Session {
+    pub(crate) fn admin_add_outline(
+        &mut self,
+        owner: ConnectionId,
+        net_id: u32,
+        outline: AdminOutline,
+        world: &World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Option<i32> {
+        let outlines = &mut self.teammate_outlines;
+        if !outlines.status_enabled || !self.fpc.contains_key(&owner) || world.get(net_id).is_none()
+        {
+            return None;
+        }
+        let priority = outline.priority;
+        if outlines
+            .current
+            .get(&owner)
+            .is_some_and(|active| active.profile.priority == priority)
+            || outlines.status.get(&owner).is_some_and(|status| {
+                status
+                    .live
+                    .iter()
+                    .flatten()
+                    .any(|active| active.profile.priority == priority)
+            })
+            || outlines
+                .admin
+                .get(&owner)
+                .is_some_and(|current| current.contains_key(&priority))
+        {
+            return None;
+        }
+        let visual = outlines.allocate(
+            net_id,
+            Profile {
+                priority,
+                color: outline.color,
+                admin: Some(outline),
+                ..Profile::SCP
+            },
+        )?;
+        outlines
+            .admin
+            .entry(owner)
+            .or_default()
+            .insert(priority, visual);
+        self.broadcast_outline(owner, visual, &visual.packed(), world, server, now);
+        Some(visual.id)
+    }
+
+    pub(crate) fn admin_remove_outline(
+        &mut self,
+        owner: ConnectionId,
+        id: Option<i32>,
+        world: &World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        let outlines = &mut self.teammate_outlines;
+        let mut removed = Vec::new();
+        let matches = |visual: Active| id.is_none_or(|id| id == visual.id);
+        if let Some(admin) = outlines.admin.get_mut(&owner) {
+            admin.retain(|_, visual| {
+                if matches(*visual) {
+                    removed.push(*visual);
+                    false
+                } else {
+                    true
+                }
+            });
+            if admin.is_empty() {
+                outlines.admin.remove(&owner);
+            }
+        }
+        if outlines.current.get(&owner).copied().is_some_and(matches)
+            && let Some(visual) = outlines.current.remove(&owner)
+        {
+            removed.push(visual);
+        }
+        if let Some(status) = outlines.status.get_mut(&owner) {
+            for visual in &mut status.live {
+                if visual.is_some_and(matches)
+                    && let Some(visual) = visual.take()
+                {
+                    removed.push(visual);
+                    status.replay = None;
+                }
+            }
+            if status.live.iter().all(Option::is_none) {
+                outlines.status.remove(&owner);
+            }
+        }
+        for visual in &removed {
+            self.broadcast_outline(owner, *visual, &visual.remove_packed(), world, server, now);
+        }
+        !removed.is_empty()
+    }
+
     pub(super) fn finalize_teammate_outline(
         &mut self,
         owner: ConnectionId,
@@ -490,7 +615,13 @@ impl Session {
                             .active(target, kind.effect(), self.simulation_now)
                     })
                 });
-            for &visual in teammate.into_iter().chain(status) {
+            let admin = self
+                .teammate_outlines
+                .admin
+                .get(&target)
+                .into_iter()
+                .flat_map(|outlines| outlines.values());
+            for &visual in teammate.into_iter().chain(status).chain(admin) {
                 if self
                     .teammate_outlines
                     .can_address(target, visual, receiver, audience, world, server)
@@ -856,4 +987,45 @@ mod tests {
         game.send_teammate_outlines(3, &world, &mut server, 3.0);
         assert!(collect(&mut server, 3.0).is_empty());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn admin_outline_serializes_without_role_or_distance_modifiers() {
+    let style = AdminOutline {
+        priority: 12,
+        color: [0.0, 0.5, 1.0, 1.0],
+        thickness: 4.0,
+        shrink: 0.25,
+        see_through_walls: false,
+        fill: true,
+    };
+    let visual = Active {
+        net_id: 10,
+        id: 2,
+        profile: Profile {
+            admin: Some(style),
+            priority: style.priority,
+            color: style.color,
+            ..Profile::SCP
+        },
+    };
+    let packet = visual.packed();
+    let mut reader = mirror_proto::NetworkReader::new(&packet[2..]);
+    assert_eq!(
+        reader.read_i32().unwrap(),
+        stable_hash("Effects.Outlines.OutlineEffect")
+    );
+    assert_eq!(reader.read_i32().unwrap(), 2);
+    assert_eq!(reader.read_u32().unwrap(), 10);
+    assert_eq!(reader.read_i32().unwrap(), 12);
+    for channel in style.color {
+        assert_eq!(reader.read_f32().unwrap(), channel);
+    }
+    assert_eq!(reader.read_f32().unwrap(), 4.0);
+    assert_eq!(reader.read_f32().unwrap(), 0.25);
+    assert!(!reader.read_bool().unwrap());
+    assert!(reader.read_bool().unwrap());
+    assert_eq!(reader.read_i32().unwrap(), 0);
+    assert_eq!(reader.remaining(), 0);
 }

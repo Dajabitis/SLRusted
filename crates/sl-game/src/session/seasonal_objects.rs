@@ -21,7 +21,7 @@ use crate::players::Players;
 use crate::roles::{is_human, role};
 use crate::scp559::{self, Cake, CakeParams, CakeSpot};
 use crate::scp956::{self, Pinata, PinataParams, TargetView};
-use crate::scp2536;
+use crate::scp2536::{self, Tree};
 use crate::seasonal::{self, SeasonalData};
 
 /// A `Scp559Spawnpoint` placed in the generated map.
@@ -948,13 +948,47 @@ impl Session {
             now,
             &mut rng,
         );
+        let logs = Self::publish_tree_actions(&tree, actions, world, server, now);
+        self.seasonal_objects.tree = Some(tree);
+        logs
+    }
+
+    pub(crate) fn admin_move_tree(
+        &mut self,
+        target: ConnectionId,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Result<(), &'static str> {
+        let position = self
+            .roles
+            .get(&target)
+            .ok_or("Player has no role position.")?
+            .position;
+        let tree = self
+            .seasonal_objects
+            .tree
+            .as_mut()
+            .ok_or("SCP-2536 is not present in this round.")?;
+        let actions = tree.admin_move(position, self.simulation_now);
+        Self::publish_tree_actions(tree, actions, world, server, now);
+        Ok(())
+    }
+
+    fn publish_tree_actions(
+        tree: &Tree,
+        actions: impl IntoIterator<Item = crate::scp2536::Action>,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Vec<Log> {
         let mut logs = Vec::new();
         for action in actions {
             crate::scp2536::apply_tree_pose_for(&action, world, tree.net_id);
             match &action {
                 crate::scp2536::Action::PlayTeamSpawn { team, position } => {
                     let call = crate::scp2536::controller_call(
-                        &tree,
+                        tree,
                         crate::scp2536::RPC_PLAY_TEAM_SPAWN,
                         crate::scp2536::play_team_spawn_payload(*team, *position),
                     );
@@ -966,7 +1000,7 @@ impl Session {
                     seed,
                 } => {
                     let call = crate::scp2536::controller_call(
-                        &tree,
+                        tree,
                         crate::scp2536::RPC_MOVE_TREE,
                         crate::scp2536::move_tree_payload(*position, *rotation, *seed),
                     );
@@ -974,7 +1008,7 @@ impl Session {
                 }
                 crate::scp2536::Action::PlayDisappear => {
                     let call = crate::scp2536::controller_call(
-                        &tree,
+                        tree,
                         crate::scp2536::RPC_PLAY_DISAPPEAR,
                         Vec::new(),
                     );
@@ -982,7 +1016,7 @@ impl Session {
                 }
                 crate::scp2536::Action::HideTree => {
                     let call = crate::scp2536::controller_call(
-                        &tree,
+                        tree,
                         crate::scp2536::RPC_HIDE_TREE,
                         Vec::new(),
                     );
@@ -990,14 +1024,13 @@ impl Session {
                 }
                 crate::scp2536::Action::PrepareGifts | crate::scp2536::Action::GiftState { .. } => {
                     for index in 0..tree.box_states().len() {
-                        let call = crate::scp2536::gift_state_call(&tree, index, true);
+                        let call = crate::scp2536::gift_state_call(tree, index, true);
                         world.send_rpc(server, call, true, sl_net::server::RELIABLE, now);
                     }
                     logs.push("SCP-2536 gifts prepared".to_owned());
                 }
             }
         }
-        self.seasonal_objects.tree = Some(tree);
         logs
     }
 

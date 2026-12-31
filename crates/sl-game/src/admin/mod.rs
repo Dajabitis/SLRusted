@@ -66,6 +66,8 @@ pub struct Requests {
     pub redirect_port: Option<u16>,
     /// `QueryServer.DisconnectAllClients` (`query kickall`).
     pub query_kick_all: bool,
+    /// Explicit local operator request for the Central Server's reported IP.
+    pub central_ip_lookup: bool,
     /// `QueryCommandSender.Disconnect` (`disconnect` from a query client).
     pub query_disconnect: Option<sl_console::QueryClientId>,
     /// `TranslationReader.Refresh` (`reloadtranslations`).
