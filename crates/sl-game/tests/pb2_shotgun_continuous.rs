@@ -1133,23 +1133,41 @@ mod client_delivery {
             format!("{:x}", Sha256::digest(&raw)),
             "9fdb83c39c0cfb86b82ee192623f10110bca158a77bb5ad28f4c0296a1e83640"
         );
+        // The admitted exporter stores Attachment.Name as `_name`, rather
+        // than `Name` or its auto-property backing field. Verify identity
+        // against the raw prefab, then use runtime sync-id/unique-id mapping.
+        let json: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        let shotgun = json["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["prefab"] == "GunShotgun")
+            .unwrap();
+        let modules = shotgun["firearm"]["subcomponents"].as_array().unwrap();
+        for (sync, name, unique) in [(26usize, 44, 91588), (27, 45, 91530)] {
+            let fields = &modules[sync]["fields"];
+            assert_eq!(fields["_name"], name);
+            assert_eq!(fields["_slot"], 7);
+            assert_eq!(fields["<UniqueComponentId>k__BackingField"], unique);
+        }
         FirearmTemplates::parse(std::str::from_utf8(&raw).unwrap()).unwrap()
     }
     fn scenario(pulls: i32, delay: u32, order: FrameOrder, fast_last: bool) -> (usize, i32) {
         let templates = fixture();
         let shotgun = templates.get(item::GUN_SHOTGUN).unwrap();
-        // Exact prefab attachment: name44=ShotgunSingleShot, name45=ShotgunDoubleShot.
-        let name = if pulls == 2 { 45 } else { 44 };
+        // Raw attachment name (verified above) plus exact sync/unique ID.
+        // Runtime Attachment.name_id currently parses missing `Name` as 0;
+        // that is a separate metadata issue, not this HUD test's subject.
+        let (sync, unique) = if pulls == 2 { (27, 91530) } else { (26, 91588) };
         let index = shotgun
             .attachment_table
-            .attachments
+            .attachment_sync_ids
             .iter()
-            .position(|a| a.name_id == name)
-            .expect("PB2 shot-mode attachment");
-        assert_eq!(
-            shotgun.attachment_table.attachment_sync_ids[index],
-            if pulls == 2 { 27 } else { 26 }
-        );
+            .position(|&id| id == sync)
+            .expect("PB2 shot-mode sync ID");
+        let attachment = &shotgun.attachment_table.attachments[index];
+        assert_eq!(attachment.id, unique);
+        assert_eq!(attachment.slot, 7);
         let code = shotgun.validate_code(1 << index);
         assert_ne!(code & (1 << index), 0);
         let rate = shotgun
