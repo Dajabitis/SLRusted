@@ -3843,6 +3843,128 @@ mod tests {
     }
 
     #[test]
+    fn gravity_restitution_keeps_compound_bodies_on_the_legacy_contact_path() {
+        // Two ball parts form two manifolds against one floor. The single-ball
+        // rule must not partially compensate either contact, whether separate
+        // colliders or the experimental merged compound collider are used.
+        for merged in [false, true] {
+            for restitution in [0.6, 0.9] {
+                let mut candidate = world();
+                let sim = candidate.dynamics_mut().unwrap();
+                sim.contacts.bounce_threshold = Some(2.0);
+                sim.set_compound_pickups(merged);
+                let proto = sim.prototypes.get_mut(&(ASSET, None)).unwrap();
+                let mut part = proto.parts[0].clone();
+                part.builder = part
+                    .builder
+                    .clone()
+                    .restitution(restitution)
+                    .restitution_combine_rule(r::CoefficientCombineRule::Max)
+                    .active_hooks(r::ActiveHooks::MODIFY_SOLVER_CONTACTS);
+                let mut second = part.clone();
+                part.builder.position = r::Pose::from_translation([-0.3, 0.0, 0.0].into());
+                second.builder.position = r::Pose::from_translation([0.3, 0.0, 0.0].into());
+                proto.parts = vec![part, second];
+                let motion = Motion {
+                    velocity: [0.0, -2.05, 0.0],
+                    ..Motion::at([0.0, 0.2, 0.0], ROTATION)
+                };
+                assert!(sim.spawn_item(ID, ASSET, motion, Some(1.0), false, None));
+                let attached = sim.world.bodies[sim.items[&ID]].colliders();
+                assert_eq!(attached.len(), if merged { 1 } else { 2 });
+                if merged {
+                    assert!(
+                        sim.world.colliders[attached[0]]
+                            .shape()
+                            .as_compound()
+                            .is_some()
+                    );
+                }
+                let mut legacy = candidate.clone();
+                let mut updates = Vec::new();
+                // The old hook is represented exactly by the same Contacts
+                // instance without a supplied gravity increment. No changes to
+                // the stepping or collision model in production are needed.
+                for tick in 1..=90 {
+                    let sim = candidate.dynamics_mut().unwrap();
+                    sim.advance(STEP, &mut updates);
+                    let reference = legacy.dynamics_mut().unwrap();
+                    assert!(reference.contacts.restitution_gravity_step.is_none());
+                    reference.world.step_with_events(&reference.contacts, &());
+                    assert_eq!(
+                        sim.motion(ID),
+                        reference.motion(ID),
+                        "merged={merged} e={restitution} tick={tick}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn simple_ball_restitution_matches_native_corner_and_inclined_normals() {
+        for inventory in [false, true] {
+            for angle in [None, Some(30.0_f32), Some(45.0)] {
+                let mut map = world();
+                let sim = map.dynamics_mut().unwrap();
+                sim.contacts.bounce_threshold = Some(2.0);
+                let part = &mut sim.prototypes.get_mut(&(ASSET, None)).unwrap().parts[0];
+                part.builder = part
+                    .builder
+                    .clone()
+                    .restitution(0.6)
+                    .restitution_combine_rule(r::CoefficientCombineRule::Max)
+                    .friction(0.0)
+                    .friction_combine_rule(r::CoefficientCombineRule::Min)
+                    .active_hooks(r::ActiveHooks::MODIFY_SOLVER_CONTACTS);
+                let (position, velocity, normal, expected_tangent) = if let Some(degrees) = angle {
+                    // Rotate the fixture's single solid floor around the origin.
+                    let radians = degrees.to_radians();
+                    let rotation = r::Rotation::from_rotation_z(radians);
+                    let normal = rotation * r::Vector::Y;
+                    let floor = sim.groups[&GROUP][0];
+                    sim.world.colliders[floor]
+                        .set_position(r::Pose::from_parts(-normal * 0.5, rotation));
+                    let gravity_step = sim.world.gravity * STEP as f32;
+                    let tangent = gravity_step - normal * gravity_step.dot(normal);
+                    (normal * 0.2, -normal * 2.05, normal, tangent)
+                } else {
+                    // Existing wall spans x=1.875..2.125. Ball touches floor and
+                    // wall at x=1.675 with orthogonal normal approach speeds.
+                    (
+                        [1.675, 0.2, 0.0].into(),
+                        [2.05, -2.05, 0.0].into(),
+                        r::Vector::Y,
+                        [-1.23, 0.0, 0.0].into(),
+                    )
+                };
+                let motion = Motion {
+                    velocity: velocity.to_array(),
+                    ..Motion::at(position.to_array(), ROTATION)
+                };
+                let spawned = if inventory {
+                    sim.spawn_inventory_drop(ID, ASSET, motion, Some(1.0), None)
+                } else {
+                    sim.spawn_item(ID, ASSET, motion, Some(1.0), false, None)
+                };
+                assert!(spawned);
+                sim.advance(STEP, &mut Vec::new());
+                let v = r::Vector::from_array(sim.motion(ID).unwrap().velocity);
+                let native_normal = 0.6 * (2.05 - sim.world.gravity.dot(normal) * STEP as f32);
+                assert!(
+                    (v.dot(normal) - native_normal).abs() < 0.002,
+                    "inventory={inventory} angle={angle:?}: {v:?}"
+                );
+                let tangent = v - normal * v.dot(normal);
+                assert!(
+                    (tangent - expected_tangent).length() < 0.002,
+                    "inventory={inventory} angle={angle:?}: {tangent:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn suppresses_small_bounces_and_preserves_large_rebounds() {
         let mut map = world();
         let sim = map.dynamics_mut().unwrap();
