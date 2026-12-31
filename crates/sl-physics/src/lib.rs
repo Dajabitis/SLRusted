@@ -522,6 +522,54 @@ const BOX_TRIANGLES: [[usize; 3]; 12] = [
     [1, 7, 5],
 ];
 
+/// The transformed vertices of the unit box; their order matches BOX_TRIANGLES.
+fn box_corners(transform: &Affine) -> [Vec3; 8] {
+    std::array::from_fn(|k| {
+        transform.point([
+            if k & 1 == 0 { -0.5 } else { 0.5 },
+            if k & 2 == 0 { -0.5 } else { 0.5 },
+            if k & 4 == 0 { -0.5 } else { 0.5 },
+        ])
+    })
+}
+
+/// The closest world point in a closed affine box. Clamping local coordinates
+/// is exact for orthogonal axes but not for a sheared prefab (a rotated child
+/// of a nonuniformly scaled parent). In that case minimize over its world faces.
+pub(crate) fn closest_on_box(transform: &Affine, inverse: &Affine, center: Vec3) -> Vec3 {
+    let local = inverse.point(center);
+    let clamped = local.map(|v| v.clamp(-0.5, 0.5));
+    if local == clamped {
+        // Preserve the center itself; a transform round-trip would turn noise
+        // into a spurious normal for an inside sphere.
+        return center;
+    }
+    let columns: [Vec3; 3] =
+        std::array::from_fn(|i| [transform.0[0][i], transform.0[1][i], transform.0[2][i]]);
+    let lengths_squared = columns.map(|c| dot(c, c));
+    // Ignore round-off from a unit quaternion composed with independent scales.
+    if [(0, 1), (0, 2), (1, 2)].into_iter().all(|(i, j)| {
+        let cosine_numerator = dot(columns[i], columns[j]);
+        cosine_numerator * cosine_numerator <= 1e-12 * lengths_squared[i] * lengths_squared[j]
+    }) {
+        return transform.point(clamped);
+    }
+    let corners = box_corners(transform);
+    let mut best = transform.point(clamped);
+    let mut best_d2 = dot(sub(center, best), sub(center, best));
+    for triangle in BOX_TRIANGLES {
+        let [a, b, c] = triangle.map(|index| corners[index]);
+        let point = closest_on_triangle(center, a, b, c);
+        let delta = sub(center, point);
+        let d2 = dot(delta, delta);
+        if d2 < best_d2 {
+            best = point;
+            best_d2 = d2;
+        }
+    }
+    best
+}
+
 /// The AABB of one triangle. The mesh BVH culls leaves; this tighter per-triangle test keeps
 /// thin and diagonal triangles out of the exact ray/sphere math inside a visited leaf.
 fn triangle_bounds([a, b, c]: &[Vec3; 3]) -> Aabb {
@@ -2421,22 +2469,11 @@ impl PhysicsWorld {
                     keep_going
                 }
                 Shape::Box => {
-                    let local = inst.inverse.point(center);
-                    let clamped = local.map(|c| c.clamp(-0.5, 0.5));
-                    if clamped == local {
-                        // Center inside the box: the closest point is the center
-                        // itself, so the outward direction is undefined. Use the
-                        // fallback directly; round-tripping through the transform
-                        // would normalize float noise into a spurious horizontal
-                        // normal that blocks sweeps starting inside the box.
-                        visit(index, 0, center, [0.0, 1.0, 0.0])
+                    let p = closest_on_box(&inst.transform, &inst.inverse, center);
+                    if near(p) {
+                        visit(index, 0, p, outward(p, [0.0, 1.0, 0.0]))
                     } else {
-                        let p = inst.transform.point(clamped);
-                        if near(p) {
-                            visit(index, 0, p, outward(p, [0.0, 1.0, 0.0]))
-                        } else {
-                            true
-                        }
+                        true
                     }
                 }
                 Shape::Sphere {
@@ -2914,20 +2951,12 @@ impl PhysicsWorld {
                 best
             }
             Shape::Box => {
-                let local = inst.inverse.point(origin);
-                let clamped = local.map(|c| c.clamp(-0.5, 0.5));
-                let p0 = inst.transform.point(clamped);
+                let p0 = closest_on_box(&inst.transform, &inst.inverse, origin);
                 let d0 = sub(origin, p0);
                 if dot(d0, d0) <= radius * radius {
                     return initial_overlap.then_some((0.0, p0, scale(dir, -1.0)));
                 }
-                let corners: [Vec3; 8] = std::array::from_fn(|k| {
-                    inst.transform.point([
-                        if k & 1 == 0 { -0.5 } else { 0.5 },
-                        if k & 2 == 0 { -0.5 } else { 0.5 },
-                        if k & 4 == 0 { -0.5 } else { 0.5 },
-                    ])
-                });
+                let corners = box_corners(&inst.transform);
                 let mut best: Option<(f32, Vec3, Vec3)> = None;
                 for [i0, i1, i2] in BOX_TRIANGLES {
                     let lim = best.map_or(limit, |(bt, _, _)| bt);
@@ -3444,6 +3473,15 @@ fn ray_primitive(
             let inv = d.map(|c| 1.0 / c);
             let (mut t0, mut t1, mut axis) = (0.0f32, limit, 0usize);
             for i in 0..3 {
+                if d[i] == 0.0 {
+                    // A parallel ray in the closed slab contributes no bound.
+                    // On its face, multiplying 0 by a signed infinity would
+                    // instead invalidate the narrow-phase interval.
+                    if !(-0.5..=0.5).contains(&o[i]) {
+                        return None;
+                    }
+                    continue;
+                }
                 let a = (-0.5 - o[i]) * inv[i];
                 let b = (0.5 - o[i]) * inv[i];
                 let (near, far) = if a <= b { (a, b) } else { (b, a) };
@@ -3479,6 +3517,8 @@ fn ray_primitive(
 mod differential;
 #[cfg(test)]
 mod scp018_cast_geometry_tests;
+#[cfg(test)]
+mod static_query_tests;
 
 #[cfg(test)]
 mod tests {

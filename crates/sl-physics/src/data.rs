@@ -385,9 +385,7 @@ pub fn sphere_overlaps_primitive(
             let Some(inverse) = transform.inverse() else {
                 return false;
             };
-            let local = inverse.point(center);
-            let clamped = local.map(|c| c.clamp(-0.5, 0.5));
-            near(transform.point(clamped))
+            near(crate::closest_on_box(&transform, &inverse, center))
         }
         crate::Shape::Sphere {
             center: c,
