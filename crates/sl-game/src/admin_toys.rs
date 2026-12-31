@@ -12,6 +12,7 @@ use std::sync::Arc;
 use mirror_proto::component::ListChange;
 use mirror_proto::{NetworkWriter, RemoteCall, function_hash, message_id, pack};
 use serde_json::{Value, json};
+use sl_map_editor::Transform;
 use sl_net::server::RELIABLE;
 use sl_net::world::{HOST_CONNECTION, NetObject, World};
 use sl_net::{ConnectionId, MirrorServer};
@@ -20,7 +21,7 @@ use sl_physics::{ColliderPlacement, Filter, PhysicsWorld, Shape};
 use sl_proto::{ObjectTemplate, Schema, Templates};
 
 use crate::damage::{Attacker, DamageHandler, Hitbox, Kind};
-use crate::geometry::{Vec3, add, conjugate, euler, multiply, rotate, scale, sqr_distance};
+use crate::geometry::{Vec3, add, conjugate, euler, rotate, scale, sqr_distance};
 use crate::objects::{ObjectError, instantiate, set_sync_var};
 use crate::pickups::SearchMessage;
 use crate::players::Players;
@@ -303,6 +304,8 @@ struct Toy {
     controller_id: u8,
     /// Whether a collision body exists in the physics world for this toy.
     body: bool,
+    /// `Transform::shear` its body was made with.
+    shear: Option<[Vec3; 3]>,
     /// `Scp079CameraToy.OnStartServer`: the claimed `Scp079InteractableBase` SyncId.
     camera_sync_id: u16,
     /// `Scp079CameraToy.Label` when it is not the prefab's.
@@ -497,6 +500,8 @@ pub struct AdminToys {
     moving: Vec<u32>,
     /// Toys that have had a parent.
     parented: HashSet<u32>,
+    /// Who has had children among them.
+    parents: HashSet<u32>,
     /// Physics-only colliders by handle id, spawned before the physics world arrived included.
     physics_only: HashMap<u32, PhysicsOnlyCollider>,
     physics_registry: PhysicsRegistryId,
@@ -1170,11 +1175,29 @@ impl AdminToys {
         object.components[template.component]
             .state_mut()
             .initial_tail = tail;
-        // A culling parent is neither turned nor scaled, so only the place differs.
+        let (mut local_rotation, mut local_scale) = (rotation, toy_scale);
         let parent = placed.map_or(0, |toy| toy.parent);
         let mut local = position;
         if let Some(origin) = world.get(parent).map(|parent| parent.position) {
+            // A culling parent is neither turned nor scaled, so only the place differs.
             local = std::array::from_fn(|i| position[i] - origin[i]);
+            if let Some(pose) = placed.and_then(|toy| toy.local) {
+                local = pose.position;
+                (local_rotation, local_scale) = (pose.rotation, pose.scale);
+                for (name, value) in [
+                    ("Rotation", quat_json(local_rotation)),
+                    ("Scale", vec3_json(local_scale)),
+                ] {
+                    set_var(
+                        &schema,
+                        &template.template,
+                        &mut object,
+                        kind.script(),
+                        name,
+                        value,
+                    )?;
+                }
+            }
             set_var(
                 &schema,
                 &template.template,
@@ -1205,8 +1228,8 @@ impl AdminToys {
             admin,
             component: template.component,
             position: local,
-            rotation,
-            scale: toy_scale,
+            rotation: local_rotation,
+            scale: local_scale,
             smoothing: placed.map_or(0, |toy| toy.smoothing),
             is_static: placed.is_some_and(|toy| toy.is_static),
             rests: placed.is_some_and(PlacedToy::rests),
@@ -1223,6 +1246,7 @@ impl AdminToys {
             capybara_collisions,
             controller_id: 0,
             body: false,
+            shear: None,
             camera_sync_id,
             camera_label: placed.and_then(|toy| match &toy.kind {
                 PlacedKind::Camera { label, .. } => Some(label.clone()),
@@ -1231,6 +1255,7 @@ impl AdminToys {
         };
         // The server-side collision body (`SetPrimitive`/`SetCollider`/the prefab's colliders).
         if let Some(physics) = physics {
+            toy.shear = self.world_transform(&toy, world).shear();
             toy.body = self.add_body(physics, net_id, &toy, world);
         }
         if let Some(blocker) = toy.blocker {
@@ -1335,7 +1360,7 @@ impl AdminToys {
         if placements.is_empty() {
             return false;
         }
-        let (position, rotation, scale) = self.resolve_pose(toy, world);
+        let (position, rotation, scale) = self.body_pose(toy, world);
         physics.add_body_placements(net_id, placements);
         physics.set_body_transform(net_id, position, rotation, Some(scale));
         physics.open_to_roles(net_id, toy.blocker.map_or(0, |b| b.roles));
@@ -1512,14 +1537,24 @@ impl AdminToys {
                 let layers = toy.blocker.map_or(&["Default"][..], Blocker::layers);
                 let bodies = |shape: Shape| {
                     let body = |name: &&str| {
-                        ColliderPlacement::new((
+                        let placement = ColliderPlacement::new((
                             shape,
                             sl_physics::math::Affine::IDENTITY,
                             layer(name),
                             false,
                             net_id,
                             net_id,
-                        ))
+                        ));
+                        match toy.shear {
+                            Some([x, y, z]) => {
+                                placement.transformed(&sl_physics::math::Affine::from_rows(&[
+                                    x[0], y[0], z[0], 0.0, //
+                                    x[1], y[1], z[1], 0.0, //
+                                    x[2], y[2], z[2], 0.0,
+                                ]))
+                            }
+                            None => placement,
+                        }
                     };
                     layers.iter().map(body).collect()
                 };
@@ -1679,31 +1714,70 @@ impl AdminToys {
         if toy.parent == 0 {
             return (toy.position, toy.rotation, toy.scale);
         }
+        let transform = self.world_transform(toy, world);
+        (
+            transform.position,
+            transform.rotation,
+            transform.lossy_scale(),
+        )
+    }
+
+    /// The toy's transform under its parents (`SetParent` with `worldPositionStays: false`).
+    fn world_transform(&self, toy: &Toy, world: &World) -> Transform {
         // A parent chain; guard against cycles (the game forbids them, but be safe).
+        let mut poses = vec![(toy.position, toy.rotation, toy.scale)];
         let mut parent = toy.parent;
-        let mut depth = 0;
-        let (mut position, mut rotation, mut scale) = (toy.position, toy.rotation, toy.scale);
-        while parent != 0 && depth < 32 {
-            let (p_position, p_rotation, p_scale, next) = match self.toys.get(&parent) {
-                Some(p) => (p.position, p.rotation, p.scale, p.parent),
+        while parent != 0 && poses.len() <= 32 {
+            let (pose, next) = match self.toys.get(&parent) {
+                Some(p) => ((p.position, p.rotation, p.scale), p.parent),
                 // `ServerParentId` names any NetworkIdentity; a non-toy parent's pose is the
                 // object's own (the map's objects do not move, chambers are posed by elevators).
                 None => match world.get(parent) {
-                    Some(object) => (object.position, object.rotation, object.scale, 0),
+                    Some(object) => ((object.position, object.rotation, object.scale), 0),
                     None => break,
                 },
             };
-            position = add(p_position, rotate(p_rotation, position));
-            rotation = multiply(p_rotation, rotation);
-            scale = [
-                scale[0] * p_scale[0],
-                scale[1] * p_scale[1],
-                scale[2] * p_scale[2],
-            ];
+            poses.push(pose);
             parent = next;
-            depth += 1;
         }
+        let (position, rotation, scale) = poses.pop().expect("the toy's own");
+        poses.into_iter().rev().fold(
+            Transform::new(position, rotation, scale),
+            |parent, (position, rotation, scale)| parent.turned_child(position, rotation, scale),
+        )
+    }
+
+    /// Where its body goes. The shape of a sheared one already has its scale.
+    fn body_pose(&self, toy: &Toy, world: &World) -> (Vec3, [f32; 4], Vec3) {
+        let (position, rotation, scale) = self.resolve_pose(toy, world);
+        let scale = if toy.shear.is_some() { [1.0; 3] } else { scale };
         (position, rotation, scale)
+    }
+
+    /// Moves a toy's body to where the toy is now, or makes a new one when its shape is not the
+    /// same any more.
+    fn move_body(&mut self, net_id: u32, world: &World, physics: &mut PhysicsWorld) {
+        let Some(toy) = self.toys.get(&net_id).filter(|toy| toy.body) else {
+            return;
+        };
+        let shear = (toy.parent != 0)
+            .then(|| self.world_transform(toy, world).shear())
+            .flatten();
+        let same = match (toy.shear, shear) {
+            (None, None) => true,
+            (Some(old), Some(new)) => old
+                .iter()
+                .flatten()
+                .zip(new.iter().flatten())
+                .all(|(a, b)| (a - b).abs() <= a.abs().max(1.0) * 1e-4),
+            _ => false,
+        };
+        if same {
+            let (position, rotation, scale) = self.body_pose(toy, world);
+            physics.set_body_transform(net_id, position, rotation, Some(scale));
+        } else {
+            self.rebuild_body(net_id, world, Some(physics));
+        }
     }
 
     /// The world point distance checks measure to for one of the toy's colliders.
@@ -1921,10 +1995,8 @@ impl AdminToys {
             object.rotation = world_rot;
             object.scale = world_scale;
         }
-        if let Some(physics) = physics.as_deref_mut()
-            && self.toys.get(&net_id).is_some_and(|t| t.body)
-        {
-            physics.set_body_transform(net_id, world_pos, world_rot, Some(world_scale));
+        if let Some(physics) = physics.as_deref_mut() {
+            self.move_body(net_id, world, physics);
         }
         if let Some(id) = waypoint {
             waypoints.set_toy_waypoint_params(id, priority, is_static);
@@ -1937,9 +2009,13 @@ impl AdminToys {
         true
     }
 
-    /// A place in the world as [`Self::set_transform`] wants it, for a toy of a culling parent.
+    /// Where a placed toy has to go, as [`Self::set_transform`] wants it.
     pub fn local_position(&self, net_id: u32, position: Vec3, world: &World) -> Vec3 {
         let parent = self.toys.get(&net_id).map_or(0, |toy| toy.parent);
+        // One that is sheared is told its pose under the other toy.
+        if self.toys.contains_key(&parent) {
+            return position;
+        }
         let origin = world.get(parent).map_or([0.0; 3], |parent| parent.position);
         std::array::from_fn(|i| position[i] - origin[i])
     }
@@ -2010,6 +2086,7 @@ impl AdminToys {
         }
         toy.parent = parent;
         self.parented.insert(net_id);
+        self.parents.insert(parent);
         let component = toy.component;
         // The initial-state tail carries the parent id for late joiners.
         if let Some(object) = world.get_mut(net_id)
@@ -2045,10 +2122,8 @@ impl AdminToys {
             object.rotation = rotation;
             object.scale = scale;
         }
-        if let Some(physics) = physics.as_deref_mut()
-            && self.toys.get(&net_id).is_some_and(|t| t.body)
-        {
-            physics.set_body_transform(net_id, position, rotation, Some(scale));
+        if let Some(physics) = physics.as_deref_mut() {
+            self.move_body(net_id, world, physics);
         }
         if let Some(id) = self.toys.get(&net_id).and_then(|t| t.waypoint) {
             waypoints.move_toy_waypoint(id, position, rotation);
@@ -2059,6 +2134,9 @@ impl AdminToys {
     }
 
     fn mark_children_dirty(&mut self, parent: u32) {
+        if !self.parents.contains(&parent) {
+            return;
+        }
         for &id in &self.parented {
             let child = self.toys.get(&id).is_some_and(|toy| toy.parent == parent);
             if child && !self.dirty_pose.contains(&id) {
@@ -2083,14 +2161,13 @@ impl AdminToys {
             };
             let (position, rotation, scale) = self.resolve_pose(toy, world);
             let waypoint = toy.waypoint;
-            let body = toy.body;
             if let Some(object) = world.get_mut(net_id) {
                 object.position = position;
                 object.rotation = rotation;
                 object.scale = scale;
             }
-            if body && let Some(physics) = physics.as_deref_mut() {
-                physics.set_body_transform(net_id, position, rotation, Some(scale));
+            if let Some(physics) = physics.as_deref_mut() {
+                self.move_body(net_id, world, physics);
             }
             if let Some(id) = waypoint {
                 waypoints.move_toy_waypoint(id, position, rotation);
@@ -2588,11 +2665,17 @@ impl AdminToys {
 
     /// Re-creates the toy's collision body after its shape or flags changed.
     fn rebuild_body(&mut self, net_id: u32, world: &World, physics: Option<&mut PhysicsWorld>) {
-        let Some(toy) = self.toys.get(&net_id) else {
+        let shear = self
+            .toys
+            .get(&net_id)
+            .and_then(|toy| self.world_transform(toy, world).shear());
+        let Some(toy) = self.toys.get_mut(&net_id) else {
             return;
         };
+        toy.shear = shear;
+        let toy = &self.toys[&net_id];
         let had_body = toy.body;
-        let (position, rotation, scale) = self.resolve_pose(toy, world);
+        let (position, rotation, scale) = self.body_pose(toy, world);
         let Some(physics) = physics else {
             return;
         };

@@ -264,11 +264,22 @@ impl Session {
                     .copied()
             })
             .collect();
+        // Toys that others of this work belong to are only spawned with them.
+        let mut order = Vec::new();
+        let mut toy_count = 0;
+        for p in work.placements() {
+            let is_toy = matches!(p.content, Content::Toy(_));
+            order.push(is_toy.then_some(toy_count));
+            toy_count += usize::from(is_toy);
+        }
         let toys: Vec<PlacedToy> = work
             .placements()
             .zip(parents)
-            .filter_map(|(p, parent)| match &p.content {
+            .enumerate()
+            .filter_map(|(index, (p, parent))| match &p.content {
                 Content::Toy(kind) => Some(PlacedToy {
+                    local: p.local,
+                    parent_toy: work.parent_here(index).and_then(|parent| order[parent]),
                     kind: kind.clone(),
                     position: p.position,
                     rotation: p.rotation,

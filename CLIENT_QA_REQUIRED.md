@@ -20,7 +20,8 @@
 6. `mp create Teleport` twice, link them with `mp modify targets add <id>`, walk in. A
    `PlayerSpawnpoint` with a role spawns that role there, facing its arrow.
 7. `mp objimport <model>`, then `mp create` it: the faces look outward and close without gaps, colours
-   match the materials, and it is solid. Repeat with `solid`.
+   match the materials, and it is solid. Repeat with `solid`. Drag the flat one with `mp position grab`:
+   its triangles stay together. A player who joins late sees it the same.
 8. `mp create Door`, then `mp modify doortype` through the types: each opens with its buttons and can be
    walked through without rubber-banding. Repeat with `requiredpermissions Checkpoints`, with and
    without the card, and drag one with `mp position grab`. Also walk through an opened garage door of

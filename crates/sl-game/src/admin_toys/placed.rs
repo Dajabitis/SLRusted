@@ -173,8 +173,13 @@ pub struct PlacedToy {
     pub room: [i8; 3],
     /// Spawned hidden from everyone, see [`World::set_shown_to`].
     pub hidden: bool,
-    /// The net id of the `SpawnableCullingParent` that switches it off, or 0.
+    /// The net id of the `SpawnableCullingParent` that switches it off, of the toy that shears
+    /// it, or 0.
     pub parent: u32,
+    /// The place of its parent among the toys spawned with it, which comes before it.
+    pub parent_toy: Option<usize>,
+    /// Its pose under the toy that shears it.
+    pub local: Option<sl_map_editor::Pose>,
 }
 
 impl PlacedToy {
@@ -182,9 +187,16 @@ impl PlacedToy {
         self.position
             .iter()
             .chain(&self.scale)
+            .chain(
+                self.local
+                    .iter()
+                    .flat_map(|l| l.position.iter().chain(&l.scale)),
+            )
             .all(|v| v.is_finite() && v.abs() <= 100_000.0)
-            && self.rotation.iter().all(|v| v.is_finite())
-            && (self.rotation.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() <= 0.001
+            && [Some(self.rotation), self.local.map(|l| l.rotation)]
+                .iter()
+                .flatten()
+                .all(|r| (r.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() <= 0.001)
             && self.kind.valid()
     }
 
@@ -243,12 +255,22 @@ impl AdminToys {
         now: f64,
     ) -> Vec<Result<u32, ToyError>> {
         let mut children = Vec::new();
-        let results: Vec<_> = toys
-            .iter()
-            .map(|toy| {
-                if !toy.valid() {
-                    return Err(ToyError::InvalidPlacement);
-                }
+        let mut results: Vec<Result<u32, ToyError>> = Vec::with_capacity(toys.len());
+        for toy in toys {
+            let parent = toy.parent_toy.and_then(|at| results.get(at)?.as_ref().ok());
+            let parent = parent.copied().unwrap_or(toy.parent);
+            let resolved;
+            let toy = if toy.parent_toy.is_none() && (toy.local.is_none() || parent != 0) {
+                toy
+            } else {
+                resolved = PlacedToy {
+                    parent,
+                    local: toy.local.filter(|_| parent != 0),
+                    ..toy.clone()
+                };
+                &resolved
+            };
+            results.push(if toy.valid() {
                 let pose = Pose {
                     camera: toy.position,
                     camera_rotation: toy.rotation,
@@ -274,9 +296,13 @@ impl AdminToys {
                     children.push((*id, toy.parent));
                 }
                 result
-            })
-            .collect();
+            } else {
+                Err(ToyError::InvalidPlacement)
+            });
+        }
         self.parented.extend(children.iter().map(|(id, _)| *id));
+        self.parents
+            .extend(children.iter().map(|(_, parent)| *parent));
         if let Some(physics) = physics {
             let ids: Vec<u32> = results
                 .iter()

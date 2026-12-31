@@ -2,6 +2,7 @@
 
 pub(crate) mod placed;
 
+use crate::editor::live::Pose;
 use crate::math::Vec3;
 use placed::PlacedKind;
 
@@ -158,6 +159,9 @@ pub struct Placement {
     pub is_static: bool,
     /// Only those a `CullingZone` shows it to have it.
     pub hidden: bool,
-    /// The place of its [`Content::CullingParent`] among the placements.
+    /// The place among the placements of its [`Content::CullingParent`], or of the primitive
+    /// `local` belongs to. Parents come first.
     pub parent: Option<usize>,
+    /// Its pose under `parent`, for a primitive that is sheared.
+    pub local: Option<Pose>,
 }

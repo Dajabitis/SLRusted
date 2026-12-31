@@ -220,3 +220,54 @@ fn zones_show_their_blocks_to_those_who_are_near() {
     assert_eq!(scene.viewers_of(c), [USER]);
     assert!(scene.viewers_of(a).is_empty());
 }
+
+#[test]
+fn only_a_sheared_primitive_keeps_its_parents() {
+    let json = r##"{"RootObjectId":1,"Blocks":[
+        {"Name":"Stretch","ObjectId":2,"ParentId":1,"Position":{"x":1,"y":0,"z":0},
+         "Scale":{"x":3,"y":1,"z":1},"BlockType":0},
+        {"Name":"Turned","ObjectId":3,"ParentId":2,"Rotation":{"x":0,"y":0,"z":30},
+         "Scale":{"x":1,"y":2,"z":1},"BlockType":1,
+         "Properties":{"PrimitiveType":5,"Color":"FFFFFFFF","PrimitiveFlags":3}},
+        {"Name":"Below","ObjectId":4,"ParentId":3,"Position":{"x":0,"y":1,"z":0},
+         "Rotation":{"x":0,"y":0,"z":20},"Scale":{"x":1,"y":1,"z":1},"BlockType":1,
+         "Properties":{"PrimitiveType":5,"Color":"FFFFFFFF","PrimitiveFlags":3}},
+        {"Name":"Straight","ObjectId":5,"ParentId":2,"Scale":{"x":1,"y":2,"z":1},"BlockType":1,
+         "Properties":{"PrimitiveType":5,"Color":"FFFFFFFF","PrimitiveFlags":3}}]}"##;
+    let schematic = Schematic::parse(json).unwrap();
+    let root = |y| Transform::new([0.0, y, 0.0], [0.0, 0.0, 0.0, 1.0], [1.0; 3]);
+    assert!(schematic.is_sheared(root(0.0)) && !schematic.is_lively(true));
+    let mut scene = Scene::new(root(0.0));
+    let visit = |visit: Visit| scene.add(&visit, true, true);
+    schematic.place(root(0.0), 0, visit, &mut Default::default());
+    scene.start();
+    let placements = scene.placements(4);
+    // The invisible one comes first, and only the straight one is by itself.
+    let flags = |p: &Placement| match p.content {
+        Content::Toy(PlacedKind::Primitive { flags, .. }) => flags,
+        _ => panic!("not a primitive"),
+    };
+    assert_eq!(
+        placements.iter().map(flags).collect::<Vec<_>>(),
+        [0, 3, 3, 3]
+    );
+    let parents: Vec<_> = placements.iter().map(|p| p.parent).collect();
+    let straight = placements.iter().position(|p| p.scale == [3.0, 2.0, 1.0]);
+    assert_eq!(parents[0], None);
+    assert_eq!(parents[straight.unwrap()], None);
+    assert_eq!(parents.iter().filter(|p| **p == Some(4)).count(), 1);
+    assert_eq!(parents.iter().flatten().count(), 2);
+    assert!(
+        placements
+            .iter()
+            .all(|p| p.local.is_some() == p.parent.is_some())
+    );
+
+    // Moved with everything else, they stay where they are under their parents.
+    scene.place(root(5.0));
+    let moved = scene.placements(4);
+    for (before, after) in placements.iter().zip(&moved) {
+        assert_eq!(before.local, after.local);
+        assert!((after.position[1] - before.position[1] - 5.0).abs() < 1e-5);
+    }
+}

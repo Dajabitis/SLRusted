@@ -15,12 +15,11 @@ pub(crate) mod tool_gun;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use rand::Rng;
 
 use crate::files::config::Config;
-use crate::files::library::Library;
+use crate::files::library::{Library, SchematicStamp, Stamp};
 use crate::files::map::{self, Body};
 use crate::files::yaml::Yaml;
 use crate::math::{Vec3, add};
@@ -42,7 +41,7 @@ struct LoadedMap {
     data: Yaml,
     dirty: bool,
     /// Of the file it was loaded from.
-    time: Option<SystemTime>,
+    stamp: Stamp,
     live: Vec<Live>,
 }
 
@@ -75,8 +74,10 @@ pub struct MapEditor {
     inside: HashSet<(String, usize, User)>,
     teleported: HashMap<(String, User), f64>,
     config: Config,
-    /// When map files are looked at again.
+    /// When files are looked at again.
     next_look: f64,
+    /// Changed files of schematics that were looked at, whether they could be read or not.
+    looked_at: HashMap<String, SchematicStamp>,
     /// Console commands of actions, for the server to run.
     commands: Vec<String>,
     /// Remote Admin commands of schematics, and whose doing they are.
@@ -202,7 +203,7 @@ impl MapEditor {
     }
 
     pub fn load(&mut self, name: &str) -> Result<String, String> {
-        let time = self.library.map_time(name);
+        let stamp = self.library.map_stamp(name);
         let mut data = self.library.read_map(name)?;
         make_ids_unique(&mut data);
         self.unload(name);
@@ -211,7 +212,7 @@ impl MapEditor {
             name.to_owned(),
             LoadedMap {
                 data: data.clone(),
-                time,
+                stamp,
                 ..LoadedMap::default()
             },
         );
@@ -283,6 +284,7 @@ impl MapEditor {
                 is_static: false,
                 hidden: false,
                 parent: None,
+                local: None,
             };
             match &body {
                 Body::Object(content) => placements.push(single(content.clone(), at.position)),
@@ -310,7 +312,9 @@ impl MapEditor {
                 }
                 Body::Schematic(_) => {
                     let schematic = schematic.as_ref().expect("read above");
-                    let mut scene = schematic.is_lively(actions).then(|| Scene::new(at));
+                    // Only a scene knows which parents are needed.
+                    let scene = schematic.is_lively(actions) || schematic.is_sheared(at);
+                    let mut scene = scene.then(|| Scene::new(at));
                     schematic.place(
                         at,
                         clutter_seed(seed, room),
@@ -466,6 +470,7 @@ impl MapEditor {
         if self.config.enable_file_system_watcher && now >= self.next_look {
             self.next_look = now + LOOK_INTERVAL;
             self.reload_changed_files();
+            self.replace_changed_schematics();
         }
         while now >= self.resume_at
             && let Some(step) = self.steps.pop_front()
@@ -482,8 +487,8 @@ impl MapEditor {
             .maps
             .iter_mut()
             .filter_map(|(name, map)| {
-                let time = map.time.and_then(|_| library.map_time(name))?;
-                (map.time.replace(time) != Some(time)).then(|| (name.clone(), map.dirty))
+                let stamp = map.stamp.and_then(|_| library.map_stamp(name))?;
+                (map.stamp.replace(stamp) != Some(stamp)).then(|| (name.clone(), map.dirty))
             })
             .collect();
         for (name, dirty) in changed {
@@ -493,6 +498,45 @@ impl MapEditor {
                 self.load(&name).unwrap_or_else(|e| e)
             };
             self.messages.push(message);
+        }
+    }
+
+    /// Places schematics whose files changed again. Their maps stay as they are.
+    pub(crate) fn replace_changed_schematics(&mut self) {
+        let mut placed: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        for (map, loaded) in &self.maps {
+            for live in &loaded.live {
+                if let Some(Body::Schematic(name)) = &live.object {
+                    let objects = placed.entry(name.clone()).or_default();
+                    objects.push((map.clone(), live.id.clone()));
+                }
+            }
+        }
+        for (name, objects) in placed {
+            let Some((read, now)) = self.library.schematic_stamps(&name) else {
+                continue;
+            };
+            // One that is gone, or replaced right now, stays.
+            if now.0.is_none() || *self.looked_at.get(&name).unwrap_or(&read) == now {
+                continue;
+            }
+            self.looked_at.insert(name.clone(), now);
+            let mut result = self.library.read_schematic(&name).map(|_| ());
+            for (map, id) in objects {
+                let entry = map::SECTIONS.iter().find_map(|section| {
+                    let entry = self.maps.get(&map)?.data.get(section)?.get(&id)?;
+                    Some((*section, entry.clone()))
+                });
+                if result.is_ok()
+                    && let Some((section, entry)) = entry
+                {
+                    result = self.show(&map, section, &id, &entry).map(|_| ());
+                }
+            }
+            self.messages.push(match result {
+                Ok(()) => format!("{name} schematic has been placed again!"),
+                Err(e) => e,
+            });
         }
     }
 
@@ -577,9 +621,14 @@ impl MapEditor {
 
     /// Whether [`MapEditor::work`] has anything to do.
     pub fn is_idle(&self, round: Round) -> bool {
+        let watches = self.config.enable_file_system_watcher && !self.maps.is_empty();
+        !watches && self.is_settled(round)
+    }
+
+    /// Whether nothing is left to do but to look at files.
+    fn is_settled(&self, round: Round) -> bool {
         self.opened
             && self.seen == round
-            && !self.config.enable_file_system_watcher
             && self.steps.is_empty()
             && self.spawner.is_idle()
             && self.messages.is_empty()

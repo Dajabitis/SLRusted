@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::User;
 use super::gameplay::reaches;
+use super::live::Pose;
 use crate::files::actions::Event;
 use crate::files::schematic::{Access, Visit, block};
 use crate::math::Vec3;
@@ -60,6 +61,8 @@ struct Node {
     /// The `CullingZone` and the `CullingParent` that what is below it belongs to.
     zone: Option<usize>,
     culling_parent: Option<usize>,
+    /// Spawned as a child of its parent's toy, which shears it.
+    rides: bool,
 }
 
 #[derive(Debug)]
@@ -118,6 +121,7 @@ impl Scene {
             access: Access::default(),
             zone: None,
             culling_parent: None,
+            rides: false,
         });
         scene
     }
@@ -153,6 +157,7 @@ impl Scene {
             access: visit.access(),
             zone: self.nodes[parent].zone,
             culling_parent: self.nodes[parent].culling_parent,
+            rides: false,
         });
         if let Some(spec) = visit.zone() {
             self.nodes[index].zone = Some(self.add_zone(index, spec));
@@ -205,6 +210,7 @@ impl Scene {
 
     /// The placements as they are now, numbered from `first`.
     pub fn placements(&mut self, first: usize) -> Vec<Placement> {
+        self.find_riders();
         let mut out = Vec::new();
         for index in 0..self.nodes.len() {
             let placement = self.placement(index);
@@ -215,6 +221,66 @@ impl Scene {
         }
         self.changed.clear();
         out
+    }
+
+    /// Finds the primitives that need their parents, and gives parents without a toy an
+    /// invisible one.
+    fn find_riders(&mut self) {
+        for node in &mut self.nodes {
+            node.rides = false;
+        }
+        for index in 1..self.nodes.len() {
+            if !self.is_primitive(index) || self.nodes[index].world.shear().is_none() {
+                continue;
+            }
+            // Up to the first parent that keeps its shape by itself.
+            let mut riders = vec![index];
+            let mut parent = self.nodes[index].parent;
+            let holds = loop {
+                let node = &self.nodes[parent];
+                let free = node.content.is_none() && !node.gone;
+                if node.zone.is_some() || !(free || self.is_primitive(parent)) {
+                    break false;
+                }
+                if node.rides || node.world.shear().is_none() {
+                    break true;
+                }
+                if parent == 0 {
+                    break false;
+                }
+                riders.push(parent);
+                parent = node.parent;
+            };
+            // Without it the primitive is as close as a rotation and scale get.
+            if !holds {
+                continue;
+            }
+            for rider in riders {
+                self.nodes[rider].rides = true;
+                let parent = self.nodes[rider].parent;
+                let node = &mut self.nodes[parent];
+                if node.content.is_none() {
+                    node.content = Some(Content::Toy(PlacedKind::Primitive {
+                        shape: 0,
+                        color: [0.0; 4],
+                        flags: 0,
+                    }));
+                    node.part = Some(0);
+                }
+            }
+        }
+    }
+
+    /// Whether it is a primitive that everyone has.
+    fn is_primitive(&self, index: usize) -> bool {
+        let node = &self.nodes[index];
+        node.part.is_some()
+            && !node.gone
+            && node.zone.is_none()
+            && matches!(
+                node.content,
+                Some(Content::Toy(PlacedKind::Primitive { .. }))
+            )
     }
 
     /// Moves the whole schematic.
@@ -286,13 +352,23 @@ impl Scene {
                 is_static: true,
                 hidden: false,
                 parent: None,
+                local: None,
             });
         }
         let is_toy = matches!(content, Content::Toy(_)) && can_be_culled(content);
-        let parent = node.culling_parent.filter(|_| is_toy);
+        let parent = if node.rides {
+            Some(node.parent)
+        } else {
+            node.culling_parent.filter(|_| is_toy)
+        };
         Some(Placement {
             hidden: hidden_until_near,
             parent: parent.and_then(|parent| self.nodes[parent].part),
+            local: node.rides.then_some(Pose {
+                position: node.position,
+                rotation: node.rotation,
+                scale: node.scale,
+            }),
             content: if self.is_active(index) {
                 content.clone()
             } else {

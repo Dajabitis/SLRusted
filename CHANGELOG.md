@@ -1,5 +1,15 @@
 # Changelog
 
+## Models and slanted schematics in the map editor · unpublished, 2026-12-31
+
+- `mp objimport` makes one primitive of almost every triangle instead of two. A fox of 782 triangles takes 868 objects, not 1510. Import a model again with `overwrite` to get this.
+- Schematics whose parts are slanted by a stretched parent look as they were made, and collide in that shape. They were straightened before, which left gaps.
+- `enable_file_system_watcher` is on in new configs and follows schematics too: one that is changed or imported again is placed again where it stands. An existing `config.yml` keeps its value.
+- `mp objimport <file> <scale> overwrite` changes the models that already stand. They kept their old size until they were moved.
+- `mp scale 0.2` scales every side.
+- A changed `-Animators.json` is noticed without touching the schematic itself.
+- What is attached to a scaled object is as far from it as in the game. The scale was left out of the distance.
+
 ## rspark: what the server is busy with · unpublished, 2026-12-31
 
 - `rspark tps`, `rspark health` and `rspark plugins` show TPS, how long a tick takes and what each plugin takes of it, LabAPI plugins one by one. `profiler` is another name for `rspark`. See [docs/RSPARK.md](docs/RSPARK.md).

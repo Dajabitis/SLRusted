@@ -144,7 +144,7 @@ impl Work {
         self.jobs.iter().map(|(_, placement)| placement)
     }
 
-    /// The net id of every placement's culling parent, or 0. `spawned` knows those of this work, by
+    /// The net id of every placement's parent, or 0. `spawned` knows those of this work, by
     /// their place in it.
     pub fn parents(
         &self,
@@ -153,20 +153,28 @@ impl Work {
     ) -> impl Iterator<Item = u32> {
         self.jobs
             .iter()
-            .map(move |(job, placement)| {
-                let parent = placement.parent?;
-                let same = |(other, _): &(Job, Placement)| {
-                    other.index == parent
-                        && other.part == job.part
-                        && other.object == job.object
-                        && other.map == job.map
-                };
-                match self.jobs.iter().position(same) {
+            .enumerate()
+            .map(
+                move |(place, (job, placement))| match self.parent_here(place) {
                     Some(index) => spawned(index),
-                    None => editor.body_of(&job.map, &job.object)?.toy(parent),
-                }
-            })
+                    None => editor
+                        .body_of(&job.map, &job.object)?
+                        .toy(placement.parent?),
+                },
+            )
             .map(Option::unwrap_or_default)
+    }
+
+    /// The place in this work of a placement's parent.
+    pub fn parent_here(&self, place: usize) -> Option<usize> {
+        let (job, placement) = self.jobs.get(place)?;
+        let parent = placement.parent?;
+        self.jobs.iter().position(|(other, _)| {
+            other.index == parent
+                && other.part == job.part
+                && other.object == job.object
+                && other.map == job.map
+        })
     }
 }
 
@@ -182,22 +190,28 @@ pub struct Spawner {
     sights: Vec<(u32, User, bool)>,
 }
 
+/// What its toy is moved by.
 fn pose(p: &Placement) -> Pose {
-    Pose {
+    p.local.unwrap_or(Pose {
         position: p.position,
         rotation: p.rotation,
         scale: p.scale,
-    }
+    })
 }
 
 /// Whether moving a toy is enough to turn one placement into the other.
 fn moves_to(from: &Placement, to: &Placement) -> bool {
     if pose(from) == pose(to) {
-        return from == to;
+        // One that rides on another goes where that goes.
+        return from.content == to.content
+            && (from.smoothing, from.is_static) == (to.smoothing, to.is_static)
+            && (from.hidden, from.parent) == (to.hidden, to.parent)
+            && from.local.is_some() == to.local.is_some();
     }
     from.content == to.content
         && from.smoothing == to.smoothing
         && (from.hidden, from.parent) == (to.hidden, to.parent)
+        && from.local.is_some() == to.local.is_some()
         && !matches!(
             from.content,
             Content::Pickup { .. } | Content::CullingParent { .. }
@@ -275,6 +289,7 @@ impl Spawner {
             }
             if to.is_static {
                 (to.position, to.rotation, to.scale) = (from.position, from.rotation, from.scale);
+                to.local = from.local;
             } else if pose(from) != pose(&to) && self.moves.insert(toy, pose(&to)).is_none() {
                 self.move_order.push_back(toy);
             }

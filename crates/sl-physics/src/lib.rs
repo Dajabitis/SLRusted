@@ -250,6 +250,12 @@ impl ColliderPlacement {
         self
     }
 
+    /// Puts `transform` over the shape: what a body's rotation and scale cannot do to it.
+    pub fn transformed(mut self, transform: &Affine) -> Self {
+        self.geometry.1 = transform.then(&self.geometry.1);
+        self
+    }
+
     /// Rewrites the placement's group and owner (e.g. to a physics-only collider's handle).
     pub fn with_group_owner(mut self, group: u32, owner: u32) -> Self {
         self.geometry.4 = group;

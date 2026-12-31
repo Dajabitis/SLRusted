@@ -1,11 +1,18 @@
 //! `mp objimport`: a Wavefront `.obj` mesh as a schematic of quads and triangles.
 //!
 //! Rectangles become one `Quad`, triangles with two equal sides one `Triangle`, right-angled ones
-//! one `Triangle90`, and any other triangle is split into two of those along its longest edge.
+//! one `Triangle90`. Other triangles are one of these under an invisible parent that shears them,
+//! which many share, see [`shear`]; solid ones, and those no parent is found for, are split into two
+//! right-angled ones along their longest edge.
+
+mod shear;
 
 use std::collections::HashMap;
 
 use serde::Serialize;
+
+use super::schematic::block;
+use shear::{Axes, Parent, Shape};
 
 type Vector = [f64; 3];
 type Color = [f64; 4];
@@ -22,8 +29,6 @@ const MAX_CONCAVE_CORNERS: usize = 512;
 const DEFAULT_COLOR: Color = [0.8, 0.8, 0.8, 1.0];
 /// The schematic's own id, which no block may have.
 const ROOT: usize = 0;
-/// `BlockType.Primitive`.
-const PRIMITIVE_BLOCK: i32 = 1;
 /// `PrimitiveFlags.Collidable | PrimitiveFlags.Visible`.
 const SOLID_AND_VISIBLE: u8 = 3;
 /// The thickness of the game's `Triangle90Solid` mesh, given to the other solid shapes too.
@@ -52,6 +57,7 @@ pub struct Imported {
     /// Triangles in the mesh.
     pub triangles: usize,
     pub quads: usize,
+    /// Its objects, the invisible parents among them.
     pub primitives: usize,
     pub skipped: usize,
 }
@@ -378,7 +384,8 @@ struct Block {
     rotation: Point,
     scale: Point,
     block_type: i32,
-    properties: Properties,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    properties: Option<Properties>,
 }
 
 #[derive(Serialize)]
@@ -398,9 +405,37 @@ fn overlap(shortest: f64, longest: f64, color: Color) -> f64 {
     }
 }
 
+/// A triangle no primitive has the shape of, grown by its overlap.
+struct Odd {
+    corners: [Vector; 3],
+    /// As it is in the mesh.
+    exact: [Vector; 3],
+    color: Color,
+}
+
+impl Odd {
+    /// Each edge as the base of a `Triangle`, then each corner as the right angle of a
+    /// `Triangle90`; with where the primitive goes.
+    fn ways(&self) -> [(Axes, Vector); 6] {
+        std::array::from_fn(|way| {
+            let [p, q, r] = std::array::from_fn(|k| self.corners[(way + k) % 3]);
+            if way < 3 {
+                let foot = middle(p, q);
+                let (x, y) = (sub(q, p), sub(r, foot));
+                return (Axes { x, y }, middle(foot, r));
+            }
+            // The mesh's corners are (-gap, -1), (0, 0) and (-1, -1).
+            let x = sub(p, r).map(|c| c / (1.0 - RIGHT_ANGLE_GAP));
+            let y = along(sub(q, p), x, -RIGHT_ANGLE_GAP);
+            (Axes { x, y }, q)
+        })
+    }
+}
+
 struct Writer {
     solid: bool,
     blocks: Vec<Block>,
+    odd: Vec<Odd>,
 }
 
 pub fn import(obj: &str, mtl: &str, options: Options) -> Result<Imported, String> {
@@ -408,6 +443,7 @@ pub fn import(obj: &str, mtl: &str, options: Options) -> Result<Imported, String
     let mut writer = Writer {
         solid: options.solid,
         blocks: Vec::new(),
+        odd: Vec::new(),
     };
     let mut skipped = 0;
     let (rectangles, used) = rectangles(&triangles, &vertices);
@@ -421,9 +457,13 @@ pub fn import(obj: &str, mtl: &str, options: Options) -> Result<Imported, String
         if !writer.triangle(triangle.corners.map(|i| vertices[i]), triangle.color) {
             skipped += 1;
         }
-        if writer.blocks.len() > MAX_PRIMITIVES {
+        if writer.blocks.len() + writer.odd.len() > MAX_PRIMITIVES {
             return Err(too_large());
         }
+    }
+    writer.shear();
+    if writer.blocks.len() > MAX_PRIMITIVES {
+        return Err(too_large());
     }
     let primitives = writer.blocks.len();
     if primitives == 0 {
@@ -508,12 +548,127 @@ impl Writer {
         if let Some([r, p, q]) = right_angle(corners, |corner| corner) {
             return self.right_angled(r, p, q, front, color);
         }
+        if !self.solid {
+            // Grown around the centre of its inscribed circle, every side moves out alike.
+            let around = edge(0) + edge(1) + edge(2);
+            let inner = (0..3).fold([0.0; 3], |sum, i| {
+                along(sum, corners[i], edge((i + 1) % 3) / around)
+            });
+            let shortest = double_area / edge(longest);
+            let grown = 1.0 + overlap(shortest, edge(longest), color) / (double_area / around);
+            self.odd.push(Odd {
+                corners: corners.map(|corner| along(inner, sub(corner, inner), grown)),
+                exact: corners,
+                color,
+            });
+            return true;
+        }
+        self.halves(corners, front, color)
+    }
+
+    /// Two right-angled triangles that make up another.
+    fn halves(&mut self, corners: [Vector; 3], front: Vector, color: Color) -> bool {
+        let edge = |i: usize| length(sub(corners[(i + 1) % 3], corners[i]));
+        let longest = (0..3).fold(0, |best, i| if edge(i) > edge(best) { i } else { best });
         let [p, q, r] = std::array::from_fn(|i| corners[(longest + i) % 3]);
         let base = sub(q, p);
         let foot = along(p, base, dot(sub(r, p), base) / dot(base, base));
         let first = self.right_angled(foot, q, r, front, color);
         let second = self.right_angled(foot, r, p, front, color);
         first || second
+    }
+
+    /// Places the triangles that need a parent.
+    fn shear(&mut self) {
+        let odd = std::mem::take(&mut self.odd);
+        let shapes: Vec<Shape> = odd
+            .iter()
+            .map(|odd| {
+                let double_area = length(normal(odd.exact));
+                let longest = (0..3)
+                    .map(|i| length(sub(odd.exact[(i + 1) % 3], odd.exact[i])))
+                    .fold(0.0, f64::max);
+                Shape {
+                    ways: odd.ways().map(|(axes, _)| axes).to_vec(),
+                    tolerance: tolerance(double_area / longest),
+                }
+            })
+            .collect();
+        let mut alone = vec![true; odd.len()];
+        for group in shear::group(&shapes) {
+            let count = group.shapes.len() as f64;
+            let places = group.shapes.iter().map(|&(i, way)| odd[i].ways()[way].1);
+            let origin = places.fold([0.0; 3], |sum, place| along(sum, place, 1.0 / count));
+            let id = self.parent(origin, &group.parent);
+            for (i, way) in group.shapes {
+                alone[i] = false;
+                let (axes, place) = odd[i].ways()[way];
+                self.child(
+                    id,
+                    &group.parent,
+                    sub(place, origin),
+                    axes,
+                    way,
+                    odd[i].color,
+                );
+            }
+        }
+        for (odd, _) in odd.iter().zip(alone).filter(|(_, alone)| *alone) {
+            let facing = normal(odd.exact);
+            let front = facing.map(|c| c / length(facing));
+            self.halves(odd.exact, front, odd.color);
+        }
+    }
+
+    fn parent(&mut self, position: Vector, parent: &Parent) -> usize {
+        let id = self.blocks.len() + 1;
+        let [right, up, forward] = parent.axes;
+        self.blocks.push(Block {
+            name: format!("Shear{id}"),
+            object_id: id,
+            parent_id: ROOT,
+            position: position.into(),
+            rotation: euler_angles(right, up, forward).into(),
+            scale: parent.scale.into(),
+            block_type: block::EMPTY,
+            properties: None,
+        });
+        id
+    }
+
+    /// A triangle under the parent that shears it. `offset` is from the parent.
+    fn child(
+        &mut self,
+        id: usize,
+        parent: &Parent,
+        offset: Vector,
+        axes: Axes,
+        way: usize,
+        color: Color,
+    ) {
+        let (mut x, mut y) = (parent.inverse(axes.x), parent.inverse(axes.y));
+        let mut position = parent.inverse(offset);
+        // What is missing to a right angle is taken from the side that moves less by it. Half of
+        // it goes to either end.
+        let lean = dot(x, y);
+        let (by_x, by_y) = (lean / dot(x, x), lean / dot(y, y));
+        // Where the middle of the mesh is, seen from its pivot.
+        let [middle_x, middle_y] = if way < 3 { [0.0, 0.0] } else { [-0.5, -0.5] };
+        if by_x.abs() * length(axes.x) <= by_y.abs() * length(axes.y) {
+            position = along(position, x, middle_y * by_x);
+            y = along(y, x, -by_x);
+        } else {
+            position = along(position, y, middle_x * by_y);
+            x = along(x, y, -by_y);
+        }
+        let (width, height) = (length(x), length(y));
+        let (right, up) = (x.map(|c| c / width), y.map(|c| c / height));
+        let shape = if way < 3 { "Triangle" } else { "Triangle90" };
+        let axes = [right, up, cross(right, up)];
+        self.block(shape, position, axes, [width, height, 1.0], color);
+        if let Some(block) = self.blocks.last_mut() {
+            block.parent_id = id;
+        }
     }
 
     /// A right angle at `corner`; the front is where `corner`, `a`, `b` turn around.
@@ -576,12 +731,12 @@ impl Writer {
             position: position.into(),
             rotation: euler_angles(right, up, forward).into(),
             scale: scale.into(),
-            block_type: PRIMITIVE_BLOCK,
-            properties: Properties {
+            block_type: block::PRIMITIVE,
+            properties: Some(Properties {
                 primitive_type: shape,
                 color: format!("#{red:02X}{green:02X}{blue:02X}{alpha:02X}"),
                 primitive_flags: SOLID_AND_VISIBLE,
-            },
+            }),
         });
     }
 }
@@ -590,7 +745,11 @@ impl Writer {
 mod tests {
     use std::collections::BTreeMap;
 
+    use rand::rngs::StdRng;
+    use rand::{Rng, SeedableRng};
+
     use super::*;
+    use crate::editor::scene::Scene;
     use crate::files::schematic::Schematic;
     use crate::math::transform::Transform;
     use crate::{Content, PlacedKind};
@@ -613,18 +772,38 @@ mod tests {
 
     /// What the schematic places, with the vertices of the game's meshes, in world space.
     fn placed(imported: &Imported) -> Vec<Part> {
-        let mut out = Vec::new();
         let mut skipped = BTreeMap::new();
+        let root = Transform::new([0.0; 3], [0.0, 0.0, 0.0, 1.0], [1.0; 3]);
+        let mut scene = Scene::new(root);
         Schematic::parse(&imported.json).unwrap().place(
-            Transform::new([0.0; 3], [0.0, 0.0, 0.0, 1.0], [1.0; 3]),
+            root,
             0,
-            |visit| out.extend(visit.placement),
+            |visit| scene.add(&visit, true, true),
             &mut skipped,
         );
+        scene.start();
+        let out = scene.placements(0);
         assert!(skipped.is_empty());
         assert_eq!(out.len(), imported.primitives);
+        // As a client puts them together: a toy under its parent, or by itself.
+        let mut transforms: Vec<Transform> = Vec::new();
+        for p in &out {
+            transforms.push(match p.local {
+                Some(l) => {
+                    transforms[p.parent.unwrap()].turned_child(l.position, l.rotation, l.scale)
+                }
+                None => Transform::new(p.position, p.rotation, p.scale),
+            });
+        }
         out.iter()
-            .map(|p| {
+            .zip(transforms)
+            .filter(|(p, _)| {
+                !matches!(
+                    p.content,
+                    Content::Toy(PlacedKind::Primitive { flags: 0, .. })
+                )
+            })
+            .map(|(p, transform)| {
                 let Content::Toy(PlacedKind::Primitive { color, shape, .. }) = p.content else {
                     panic!("not a primitive");
                 };
@@ -646,7 +825,6 @@ mod tests {
                     9 | 10 => &[[-0.0005, -1.0, 0.0], [0.0, 0.0001, 0.0], [-1.0, -1.0, 0.0]],
                     other => panic!("shape {other}"),
                 };
-                let transform = Transform::new(p.position, p.rotation, p.scale);
                 Part {
                     shape,
                     corners: mesh
@@ -861,6 +1039,57 @@ mod tests {
         assert!((1e-4..0.004).contains(&reach("", 2.0)));
         // The game's mesh itself is 0.01% too long.
         assert!(reach("newmtl M\nd 0.5\n", 2.0).abs() < 3e-4);
+    }
+
+    #[test]
+    fn many_odd_triangles_share_their_parents() {
+        // A bumpy sheet: no two triangles alike, none of a shape the game has.
+        let mut rng = StdRng::seed_from_u64(3);
+        let side = 13;
+        let mut obj = String::new();
+        for (x, z) in (0..side).flat_map(|x| (0..side).map(move |z| (x, z))) {
+            let mut near = |v: i32| f64::from(v) * 0.1 + rng.gen_range(-0.03..0.03);
+            let (x, y, z) = (near(x), near(0), near(z));
+            obj.push_str(&format!("v {x} {y} {z}\n"));
+        }
+        for (x, z) in (0..side - 1).flat_map(|x| (0..side - 1).map(move |z| (x, z))) {
+            let a = x * side + z + 1;
+            obj.push_str(&format!("f {a} {} {}\n", a + 1, a + side + 1));
+            obj.push_str(&format!("f {a} {} {}\n", a + side + 1, a + side));
+        }
+        let imported = import(&obj, "", OPTIONS).unwrap();
+        assert_eq!((imported.triangles, imported.skipped), (288, 0));
+        // Two for each before.
+        assert!(imported.primitives < 370, "{}", imported.primitives);
+        assert_eq!(import(&obj, "", OPTIONS).unwrap().json, imported.json);
+
+        let parts = placed(&imported);
+        let (vertices, triangles) = read(&obj, "", OPTIONS).unwrap();
+        for triangle in &triangles {
+            let [a, b, c] = triangle.corners.map(|i| vertices[i]);
+            let front = normal([a, b, c]);
+            let front = front.map(|v| v / length(front));
+            for (i, j) in (0..=8).flat_map(|i| (0..=8 - i).map(move |j| (i, j))) {
+                let (u, v) = (f64::from(i) / 8.0, f64::from(j) / 8.0);
+                let point = along(along(a, sub(b, a), u), sub(c, a), v);
+                let covered = parts.iter().any(|part| {
+                    let n = part.corners.len();
+                    dot(sub(part.corners[0], point), front).abs() < 1e-4
+                        && (0..n).all(|k| {
+                            let edge = [part.corners[k], part.corners[(k + 1) % n], point];
+                            dot(normal(edge), front) > 0.0
+                        })
+                });
+                assert!(covered, "a gap at {point:?}");
+            }
+        }
+        let area_of = |corners: &[Vector]| length(area(corners));
+        let made: f64 = parts.iter().map(|p| area_of(&p.corners)).sum();
+        let mesh: f64 = triangles
+            .iter()
+            .map(|t| area_of(&t.corners.map(|i| vertices[i])))
+            .sum();
+        assert!((1.0..1.01).contains(&(made / mesh)), "{made} for {mesh}");
     }
 
     #[test]

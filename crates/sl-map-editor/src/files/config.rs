@@ -25,7 +25,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            enable_file_system_watcher: false,
+            enable_file_system_watcher: true,
             auto_select: true,
             use_always_global_coordinates: false,
             backward_compatibility: false,
@@ -59,8 +59,9 @@ const BANNED: [&str; 10] = [
 const OPTIONS: [(&str, &str); 12] = [
     (
         "enable_file_system_watcher",
-        "# Reload a loaded map by itself when its file changes. A map with unsaved changes is left alone.\n\
-         enable_file_system_watcher: false\n",
+        "# Show changed files by themselves: a loaded map is loaded again, a placed schematic is placed\n\
+         # again. A map with unsaved changes is left alone.\n\
+         enable_file_system_watcher: true\n",
     ),
     (
         "auto_select",
@@ -179,7 +180,10 @@ impl Config {
             None => default,
         };
         let mut config = Self {
-            enable_file_system_watcher: flag("enable_file_system_watcher", false),
+            enable_file_system_watcher: flag(
+                "enable_file_system_watcher",
+                default.enable_file_system_watcher,
+            ),
             auto_select: flag("auto_select", default.auto_select),
             use_always_global_coordinates: flag("use_always_global_coordinates", false),
             backward_compatibility: flag("backward_compatibility", false)

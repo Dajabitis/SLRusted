@@ -233,6 +233,8 @@ fn placed_toys_rest_unless_they_move() {
         room: [0; 3],
         hidden: false,
         parent: 0,
+        parent_toy: None,
+        local: None,
     };
     let cube = PlacedKind::Primitive {
         shape: 3,
@@ -651,18 +653,19 @@ fn parenting_syncs_rpc_tail_and_world_pose() {
     assert_eq!(r.read_u32().unwrap(), parent);
     // The initial tail carries the parent id for late joiners.
     assert_eq!(f.tail(child, ToyKind::Text)[..4], parent.to_le_bytes());
-    // World pose: the local pose under the parent's rotation and scale.
+    // World pose: the local pose under the parent's rotation and scale, which `SetParent` with
+    // `worldPositionStays: false` also puts on the distance between them.
     let (position, _, scale) = f.toys.world_pose(child, &f.world).unwrap();
     let expected = sl_game::geometry::add(
         [10.0, 0.0, 0.0],
-        rotate(euler(0.0, 90.0, 0.0), [1.0, 0.0, 0.0]),
+        rotate(euler(0.0, 90.0, 0.0), [3.0, 0.0, 0.0]),
     );
     for i in 0..3 {
         assert!(
             (position[i] - expected[i]).abs() < 1e-5,
             "{position:?} vs {expected:?}"
         );
-        assert_eq!(scale[i], 6.0);
+        assert!((scale[i] - 6.0).abs() < 1e-5, "{scale:?}");
     }
     // The SyncVars keep the LOCAL pose.
     let bytes = f.var(child, ToyKind::Text, "Position");
@@ -769,12 +772,12 @@ fn parenting_to_a_non_toy_object_resolves_its_pose() {
         1.0
     ));
     assert_eq!(f.tail(child, ToyKind::Text)[..4], anchor_id.to_le_bytes());
-    // 180 degrees around Y flips the local +x offset: 30 - 1 = 29.
+    // 180 degrees around Y flips the local +x offset, which the anchor doubles: 30 - 2 = 28.
     let (position, _, scale) = f.toys.world_pose(child, &f.world).unwrap();
-    assert!((position[0] - 29.0).abs() < 1e-4, "{position:?}");
+    assert!((position[0] - 28.0).abs() < 1e-4, "{position:?}");
     assert!((position[1] - 5.0).abs() < 1e-4);
     assert!((position[2] + 10.0).abs() < 1e-4);
-    assert_eq!(scale, [2.0; 3]);
+    assert!(scale.iter().all(|s| (s - 2.0).abs() < 1e-5), "{scale:?}");
     // An id that is neither a toy nor a spawned object is refused.
     assert!(!f.toys.set_parent(
         child,
