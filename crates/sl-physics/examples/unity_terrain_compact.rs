@@ -130,10 +130,13 @@ impl Grid {
                     .is_some()
                 {
                     let [a, b, c] = tri;
-                    if let Some(hit) = sphere_triangle(o, r, d, limit, a, b, c, false, false)
-                        && best.is_none_or(|old| hit.0 < old.0)
+                    // Production sphere_triangle returns (distance, point, normal);
+                    // this probe's result and all CSV rows use (distance, normal, point).
+                    if let Some((distance, point, normal)) =
+                        sphere_triangle(o, r, d, limit, a, b, c, false, false)
+                        && best.is_none_or(|old| distance < old.0)
                     {
-                        best = Some(hit);
+                        best = Some((distance, normal, point));
                     }
                 }
                 true
