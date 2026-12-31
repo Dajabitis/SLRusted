@@ -287,11 +287,23 @@ impl Shapes {
         let [x, y, z] = terrain.scale;
         let intervals = (res - 1) as f32;
         let scale = r::Vector::new(x * intervals, y, z * intervals);
-        let shape = r::SharedShape::heightfield_with_flags(
+        use rapier3d::parry::shape::{HeightField, HeightFieldCellStatus, HeightFieldFlags};
+        let mut field = HeightField::with_flags(
             rapier3d::parry::utils::Array2::new(res, res, heights),
             scale,
-            rapier3d::parry::shape::HeightFieldFlags::FIX_INTERNAL_EDGES,
+            HeightFieldFlags::FIX_INTERNAL_EDGES,
         );
+        // A Unity TerrainCollider splits each grid cell along its local (0,0) -> (1,1)
+        // diagonal. The default Parry subdivision is the opposite diagonal; on a
+        // non-coplanar cell it changes the physical support height. Parry already stores
+        // one status byte per cell, so selecting its native alternate subdivision keeps
+        // the complete compact heightfield without allocating a dense triangle mesh.
+        for z in 0..res - 1 {
+            for x in 0..res - 1 {
+                field.set_cell_status(z, x, HeightFieldCellStatus::ZIGZAG_SUBDIVISION);
+            }
+        }
+        let shape = r::SharedShape::new(field);
         let center = r::Vector::new(scale.x * 0.5, 0.0, scale.z * 0.5);
         self.terrains.insert(index, (shape, center));
         Ok(())
