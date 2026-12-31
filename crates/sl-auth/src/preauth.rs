@@ -126,7 +126,8 @@ pub struct PreauthConfig {
     pub challenge_window: Duration,
     pub challenge_clean_period: Duration,
     pub rejection_threshold: u32,
-    /// Maximum challenges issued per ten-second window. Zero disables this quota.
+    /// The game only stops logging challenges above this many in ten seconds; it never refuses a
+    /// player for it, as many come back at once after a round restart.
     pub issued_threshold: u32,
     /// `connections_delay_time` (seconds), sent with `Delay` rejections.
     pub delay_time: u8,
@@ -292,7 +293,6 @@ pub struct Preauth {
     user_rate_limit: HashSet<String>,
     rejected: u32,
     suppress_rejections: bool,
-    challenges_issued: u32,
     last_preauth_speed_ms: i64,
     delay_volume: u8,
     timers: Timers,
@@ -305,7 +305,6 @@ struct Timers {
     challenges: Duration,
     delay_volume: Duration,
     rejections: Duration,
-    issued: Duration,
 }
 
 impl Preauth {
@@ -322,7 +321,6 @@ impl Preauth {
             user_rate_limit: HashSet::new(),
             rejected: 0,
             suppress_rejections: false,
-            challenges_issued: 0,
             last_preauth_speed_ms: 1,
             delay_volume: 0,
             timers: Timers::default(),
@@ -350,7 +348,6 @@ impl Preauth {
             &mut t.challenges,
             &mut t.delay_volume,
             &mut t.rejections,
-            &mut t.issued,
         ] {
             *timer += delta;
         }
@@ -373,10 +370,6 @@ impl Preauth {
                 self.suppress_rejections = false;
             }
             self.rejected = 0;
-        }
-        if t.issued >= Duration::from_secs(10) {
-            t.issued = Duration::ZERO;
-            self.challenges_issued = 0;
         }
         if t.challenges >= self.config.challenge_clean_period {
             t.challenges = Duration::ZERO;
@@ -670,7 +663,6 @@ impl Preauth {
         ))
     }
 
-    /// First request without a challenge answer: check the token cheaply, then hand out a challenge.
     fn valid_join_signature(&self, token: &JoinToken) -> bool {
         let signed = format!(
             "{};{};{};{}",
@@ -690,6 +682,7 @@ impl Preauth {
         }
     }
 
+    /// First request without a challenge answer: check the token cheaply, then hand out a challenge.
     fn issue_challenge(
         &mut self,
         peer_ip: IpAddr,
@@ -698,11 +691,13 @@ impl Preauth {
         pending_requests: usize,
         now_unix: i64,
     ) -> Decision {
-        if self.challenges.len() >= self.config.max_challenges
-            || (self.config.issued_threshold != 0
-                && self.challenges_issued >= self.config.issued_threshold)
-        {
-            return Decision::reject(RejectionReason::RateLimit, true);
+        if self.challenges.len() >= self.config.max_challenges {
+            // A challenge flood beyond any legitimate join burst: refuse instead of growing
+            // the map without bound. The sender retries after reconnect_delay.
+            if let Some(m) = &self.metrics {
+                m.preauth_rejected.inc();
+            }
+            return Decision::Ignore;
         }
         if let Some(token) = token {
             let pending_limit =
@@ -743,7 +738,6 @@ impl Preauth {
         let secret = self.config.challenge_secret_length as usize;
         let mut bytes = vec![0u8; base + secret];
         rand::rngs::OsRng.fill_bytes(&mut bytes);
-        self.challenges_issued = self.challenges_issued.saturating_add(1);
         let mut w = DataWriter::new();
         w.put_u8(RejectionReason::Challenge as u8)
             .put_u8(self.config.challenge_mode as u8)

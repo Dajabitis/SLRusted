@@ -836,7 +836,7 @@ fn the_ip_gate_precedes_the_token_verifier() {
 }
 
 #[test]
-fn challenge_admission_respects_pending_and_issuance_limits_and_recovers() {
+fn challenge_admission_respects_pending_requests_but_no_quota() {
     let key = SigningKey::generate();
     let s = server();
     let mut p = preauth(&key, |c| {
@@ -854,16 +854,9 @@ fn challenge_admission_respects_pending_and_issuance_limits_and_recovers() {
         p.process(addr(2), &join, 0, NOW, &s).reason(),
         Some(R::Challenge as u8)
     );
+    // `IssuedThreshold` of the game quiets its log and keeps nobody out.
     assert_eq!(
         p.process(addr(3), &join, 0, NOW, &s).reason(),
-        Some(R::RateLimit as u8)
-    );
-    p.tick(
-        Duration::from_secs(10),
-        Instant::now() + Duration::from_secs(10),
-    );
-    assert_eq!(
-        p.process(addr(1), &join, 0, NOW, &s).reason(),
         Some(R::Challenge as u8)
     );
 }
