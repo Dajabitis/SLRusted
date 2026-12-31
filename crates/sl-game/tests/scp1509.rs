@@ -541,7 +541,7 @@ fn projected_owner_stab_clips(predicted_flesh: bool, final_feedback: &[Vec<u8>])
 #[test]
 #[ignore = "requires exact privately admitted PB2 roles/schema/world fixture"]
 fn pb2_scp1509_owner_feedback_glass_and_secondary_trace() {
-    let owner_audio_qa = std::env::var("SLRUSTED_SCP1509_OWNER_AUDIO_QA").as_deref() == Ok("1");
+    let owner_audio_qa = std::env::var("SLRUSTED_SCP1509_OWNER_AUDIO_QA").as_deref() != Ok("0");
     let mut expected_marker = NetworkWriter::new();
     sl_game::damage::write_hitmarker(&mut expected_marker, 1.0);
     let root = trace_data_root();

@@ -36,14 +36,15 @@ pub mod msg {
 /// `TolerantAbilityCooldown`'s default tolerance.
 const ATTACK_TOLERANCE: f64 = 0.2;
 
-/// Local A/B QA only, deliberately off by default. PB2 predicts attack sounds
-/// in the owner viewmodel before the server result arrives. Suppressing the
-/// owner's world confirmation can also hide a late/unpredicted flesh sound;
-/// this is an audible experiment, not a proven stock-parity correction.
+/// The owner viewmodel predicts an attack sound before the server result.
+/// Avoid a second world confirmation clip for the owner by default; the
+/// other recipients and hitmarker retain their normal feedback. The previous
+/// routing remains available with SLRUSTED_SCP1509_OWNER_AUDIO_QA=0 for A/B.
+/// Local prediction can still choose a different clip when it disagrees.
 fn qa_owner_audio_disabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
-        std::env::var("SLRUSTED_SCP1509_OWNER_AUDIO_QA").as_deref() == Ok("1")
+        std::env::var("SLRUSTED_SCP1509_OWNER_AUDIO_QA").as_deref() != Ok("0")
     })
 }
 
