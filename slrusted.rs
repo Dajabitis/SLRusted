@@ -197,7 +197,10 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args> {
 fn help() {
     println!("{}", "SLRusted".bold().cyan());
     for (command, text) in [
-        ("build", "build the server"),
+        (
+            "build",
+            "build the server, and the plugin host if installed",
+        ),
         ("build-run", "build the server, then start it (default)"),
         ("run", "start the server that was built last time"),
         (
@@ -248,6 +251,7 @@ fn build(root: &Path, profile: Profile, jobs: usize) -> Result<()> {
     println!("{} {}\n", "Configuration".dimmed(), profile.name().bold());
     step("Build");
     compile(root, profile, jobs)?;
+    update_plugin_host(root, jobs)?;
     let binary = profile.binary(root);
     let size = fs::metadata(&binary).with_context(|| format!("Missing {}", binary.display()))?;
     let path = binary.strip_prefix(root).unwrap_or(&binary);
@@ -323,8 +327,8 @@ fn package(root: &Path, jobs: usize) -> Result<()> {
     let extract = stage.join("extract");
     // Stays between packages, so it is only as new as its last change.
     let extractor = root.join("target/schema-extract");
-    let host = "slforge/greenfield/SLForge.Host.Game";
-    let bridge = "slforge/labapi/SLForge.LabApi";
+    let host = HOST;
+    let bridge = BRIDGE;
 
     step("Build");
     let mut cargo = Command::new("cargo");
@@ -353,18 +357,15 @@ fn package(root: &Path, jobs: usize) -> Result<()> {
     write_notices(root, &stage.join("THIRD-PARTY-NOTICES.txt"))?;
     let parts = stage.join("package");
     copy_files(&egg, &parts, |name| name.ends_with(".toml"))?;
-    let output = "bin/Release/net10.0";
-    let needed = |name: &str| name.ends_with(".dll") || name.ends_with(".json");
+    let output = MANAGED_OUTPUT;
     let runtime = parts.join("runtime");
-    copy_files(&root.join(host).join(output), &runtime, needed)?;
+    copy_files(&root.join(host).join(output), &runtime, in_host)?;
     let host_pack = dotnet_pack("microsoft.netcore.app.host.linux-x64")?;
     let nethost = host_pack.join("runtimes/linux-x64/native/libnethost.so");
     copy_file(&nethost, &runtime.join("libnethost.so"))?;
     stage_dotnet(&parts.join("dotnet"))?;
     let labapi = parts.join("LabApi");
-    copy_files(&root.join(bridge).join(output), &labapi, |name| {
-        name.ends_with(".dll") || name == "plugin.json"
-    })?;
+    copy_files(&root.join(bridge).join(output), &labapi, in_bridge)?;
 
     let archive = dist.join("slrusted.zip");
     let status = Command::new("zip")
@@ -389,6 +390,65 @@ fn package(root: &Path, jobs: usize) -> Result<()> {
         )
         .dimmed()
     );
+    Ok(())
+}
+
+const HOST: &str = "slforge/greenfield/SLForge.Host.Game";
+const BRIDGE: &str = "slforge/labapi/SLForge.LabApi";
+const MANAGED_OUTPUT: &str = "bin/Release/net10.0";
+
+/// The files a server needs of the built plugin host.
+fn in_host(name: &str) -> bool {
+    name.ends_with(".dll") || name.ends_with(".json")
+}
+
+/// The files a server needs of the built LabAPI bridge.
+fn in_bridge(name: &str) -> bool {
+    name.ends_with(".dll") || name == "plugin.json"
+}
+
+/// Builds the plugin host and the LabAPI bridge again where they are installed: a server refuses a
+/// host of another version, and then no plugin runs. Without them .NET is not needed.
+fn update_plugin_host(root: &Path, jobs: usize) -> Result<()> {
+    let slforge = root.join(APP_FOLDER).join("SLForge");
+    let mut installed = Vec::new();
+    let runtime = slforge.join("runtime");
+    if runtime.join("SLForge.Host.Game.dll").is_file() {
+        installed.push((HOST, runtime));
+    }
+    if let Ok(ports) = fs::read_dir(slforge.join("plugins")) {
+        for port in ports.flatten() {
+            let bridge = port.path().join("LabApi");
+            if bridge.join("SLForge.LabApi.dll").is_file() {
+                installed.push((BRIDGE, bridge));
+            }
+        }
+    }
+    let threads = format!("-m:{jobs}");
+    for project in [HOST, BRIDGE] {
+        if installed.iter().any(|(wanted, _)| *wanted == project) {
+            dotnet(root, &["build", project, "-c", "Release", &threads])
+                .with_context(|| format!("{project} was not built"))?;
+        }
+    }
+    let stage = root.join("target/plugin-host");
+    for (project, folder) in &installed {
+        if stage.exists() {
+            fs::remove_dir_all(&stage)?;
+        }
+        let output = root.join(project).join(MANAGED_OUTPUT);
+        let wanted = if *project == HOST { in_host } else { in_bridge };
+        copy_files(&output, &stage, wanted)?;
+        // Moved over the old files, as a server that runs may still have those open.
+        for file in fs::read_dir(&stage)? {
+            let file = file?;
+            fs::rename(file.path(), folder.join(file.file_name()))
+                .with_context(|| format!("Failed to update {}", folder.display()))?;
+        }
+    }
+    if !installed.is_empty() {
+        done("Plugin host and LabAPI bridge updated");
+    }
     Ok(())
 }
 

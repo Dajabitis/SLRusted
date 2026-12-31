@@ -8,7 +8,7 @@ game is there so far, so simple plugins run and most others do not.
 
 Build `slforge/labapi/SLForge.LabApi` and copy the DLLs and `plugin.json` of its output to
 `<app folder>/SLForge/plugins/<port>/LabApi`. Not to `plugins/global`: the bridge takes the port from
-its folder. LabAPI plugins then go where LabAPI keeps them:
+its folder. After that `./slrusted.sh` keeps it up to date. LabAPI plugins then go where LabAPI keeps them:
 
 | Folder in `<app folder>/LabAPI` | Holds |
 |---|---|
