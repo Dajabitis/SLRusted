@@ -195,6 +195,7 @@ impl Contacts {
         let gravity_step = self.restitution_gravity_step?;
         let translating = |body: &r::RigidBody| {
             body.is_dynamic()
+                && body.colliders().len() == 1
                 && !body.is_sleeping()
                 && body.locked_axes().is_empty()
                 && body.linear_damping() == 0.0
@@ -203,10 +204,10 @@ impl Contacts {
                 && body.user_torque() == r::Vector::ZERO
         };
         let fixed = |body: Option<&r::RigidBody>| body.is_none_or(|body| body.is_fixed());
-        // Only a single translating, gravity-driven dynamic body against a
-        // fixed surface: this is the measured native contact class. Two-body,
-        // moving/rotating, constrained, damped, and forced impacts retain the
-        // existing solver model.
+        // Only a single-collider translating, gravity-driven ball against a
+        // fixed surface: this is the measured native contact class. Compound,
+        // two-body, moving/rotating, constrained, damped, and forced impacts
+        // retain the existing solver model.
         let relative_delta = match (first, second) {
             (Some(body), other) if translating(body) && fixed(other) => {
                 -gravity_step * body.gravity_scale()
@@ -262,15 +263,24 @@ impl r::PhysicsHooks for Contacts {
             // PhysX samples the normal speed after the whole step's gravity
             // increment, whereas Rapier seeds its restitution target using
             // the prepare-time velocity. The native sphere-floor matrix
-            // confirms both the threshold and rebound magnitude. Preserve
-            // multi-contact manifolds and the special e >= 1 material path.
-            let simple = (*contact.restitution < 1.0 && contact.solver_contacts.len() == 1)
-                .then(|| velocity.clone().next().unwrap())
-                .and_then(|v| {
-                    let approach = -v.dot(normal);
-                    self.simple_gravity_closing_speed(first_body, second_body, normal, approach)
-                        .map(|corrected| (approach, corrected))
-                });
+            // confirms both the threshold and rebound magnitude. One point in
+            // a manifold does not mean only one contact on a compound body.
+            // Measure and adapt only primitive balls with one attached solid
+            // collider; even a merged compound can have several manifolds.
+            let dynamic_ball = |body: Option<&r::RigidBody>, collider: &r::Collider| {
+                body.is_some_and(|body| body.is_dynamic())
+                    && !collider.is_sensor()
+                    && collider.shape().as_ball().is_some()
+            };
+            let simple = (*contact.restitution < 1.0
+                && contact.solver_contacts.len() == 1
+                && (dynamic_ball(first_body, first) || dynamic_ball(second_body, second)))
+            .then(|| velocity.clone().next().unwrap())
+            .and_then(|v| {
+                let approach = -v.dot(normal);
+                self.simple_gravity_closing_speed(first_body, second_body, normal, approach)
+                    .map(|corrected| (approach, corrected))
+            });
             if let Some((approach, corrected)) = simple {
                 if corrected < min_speed {
                     *contact.restitution = 0.0;
@@ -278,6 +288,8 @@ impl r::PhysicsHooks for Contacts {
                     let coefficient = *contact.restitution * (corrected / approach);
                     // A coefficient >= 1 changes Rapier's persistent-contact
                     // behavior; never manufacture one from a sub-unit material.
+                    // The corrected threshold may permit the bounce, while its
+                    // authored coefficient stays unchanged (bounded partial parity).
                     if coefficient.is_finite() && (0.0..1.0).contains(&coefficient) {
                         *contact.restitution = coefficient;
                     }
