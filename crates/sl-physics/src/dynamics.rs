@@ -1748,8 +1748,28 @@ impl Dynamics {
         point: Vec3,
     ) -> bool {
         if let Some(body) = self.dynamic_body_mut(net_id) {
-            let impulse = r::Vector::from_array(change) * body.mass();
-            body.apply_impulse_at_point(impulse, point.into(), true);
+            // Unity ForceMode.VelocityChange at a point adds the linear delta
+            // independently of mass and the moment arm × delta independently
+            // of inertia. Newton-second impulses use inverse inertia instead.
+            let change = r::Vector::from_array(change);
+            let arm = r::Vector::from_array(point) - body.center_of_mass();
+            let mut angular_change = arm.cross(change);
+            let axes = body.locked_axes();
+            if axes.contains(r::LockedAxes::ROTATION_LOCKED_X) {
+                angular_change.x = 0.0;
+            }
+            if axes.contains(r::LockedAxes::ROTATION_LOCKED_Y) {
+                angular_change.y = 0.0;
+            }
+            if axes.contains(r::LockedAxes::ROTATION_LOCKED_Z) {
+                angular_change.z = 0.0;
+            }
+            // Keep the existing linear impulse path (including translation
+            // locks and wake behavior); a zero angular delta must not wake.
+            body.apply_impulse(change * body.mass(), true);
+            if angular_change != r::Vector::ZERO {
+                body.set_angvel(body.angvel() + angular_change, true);
+            }
             self.dirty = true;
             return true;
         }
@@ -3772,6 +3792,66 @@ mod tests {
         let motion = sim.motion(ID).unwrap();
         assert!((motion.velocity[0] - 2.0 * (1.0 - STEP as f32)).abs() < 1e-6);
         assert!((motion.angular_velocity[1] - 3.0 * (1.0 - 3.0 * STEP as f32)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn native_offset_velocity_change_is_independent_of_mass_and_inertia() {
+        // Unity 6000.4.11f1 native-run04, low offset control:
+        // delta v=.5 along X at .25 along Y yields delta omega=-.125 along Z
+        // for both .7 kg and 2 kg. Radial run06 confirms the same force mode.
+        for mass in [0.7, 2.0] {
+            let mut map = world();
+            let sim = map.dynamics_mut().unwrap();
+            let spec = &mut sim.prototypes.get_mut(&(ASSET, None)).unwrap().body;
+            spec.gravity = false;
+            spec.linear_damping = 0.0;
+            spec.angular_damping = 0.0;
+            let start = Motion::at([0.0, 10.0, 0.0], ROTATION);
+            assert!(sim.spawn_item(ID, ASSET, start, Some(mass), false, None));
+            let handle = sim.items[&ID];
+            let center = sim.world.bodies[handle].center_of_mass();
+            let offset = center + r::Vector::new(0.0, 0.25, 0.0);
+            assert!(sim.apply_velocity_change_at_point(ID, [0.5, 0.0, 0.0], offset.to_array()));
+            sim.advance(STEP, &mut Vec::new());
+            let motion = sim.motion(ID).unwrap();
+            assert!(
+                (motion.velocity[0] - 0.5).abs() < 1e-5,
+                "mass={mass} {motion:?}"
+            );
+            assert!(
+                (motion.angular_velocity[2] + 0.125).abs() < 1e-5,
+                "mass={mass} {motion:?}"
+            );
+            // At the center there is no angular delta, and Newton-second impulse
+            // remains mass-dependent. The velocity-change API does not redefine impulse.
+            let center = sim.world.bodies[handle].center_of_mass().to_array();
+            assert!(sim.apply_velocity_change_at_point(ID, [0.5, 0.0, 0.0], center));
+            assert!(sim.apply_impulse(ID, [mass, 0.0, 0.0]));
+            let motion = sim.motion(ID).unwrap();
+            assert!((motion.velocity[0] - 2.0).abs() < 1e-5);
+            assert!((motion.angular_velocity[2] + 0.125).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn offset_velocity_change_keeps_locked_rotation_and_zero_change_sleep() {
+        let mut map = world();
+        let sim = map.dynamics_mut().unwrap();
+        let spec = &mut sim.prototypes.get_mut(&(ASSET, None)).unwrap().body;
+        spec.gravity = false;
+        spec.constraints = 1 << 6; // Unity freeze rotation Z.
+        let mut start = Motion::at([0.0, 10.0, 0.0], ROTATION);
+        start.sleeping = true;
+        assert!(sim.spawn_item(ID, ASSET, start, Some(0.7), false, None));
+        let handle = sim.items[&ID];
+        let offset = sim.world.bodies[handle].center_of_mass() + r::Vector::new(0.0, 0.25, 0.0);
+        assert!(sim.apply_velocity_change_at_point(ID, [0.0; 3], offset.to_array()));
+        assert!(sim.motion(ID).unwrap().sleeping);
+        assert!(sim.apply_velocity_change_at_point(ID, [0.5, 0.0, 0.0], offset.to_array()));
+        let motion = sim.motion(ID).unwrap();
+        assert!(!motion.sleeping);
+        assert!((motion.velocity[0] - 0.5).abs() < 1e-5);
+        assert_eq!(motion.angular_velocity, [0.0; 3]);
     }
 
     #[test]
