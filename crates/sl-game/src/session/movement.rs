@@ -2355,6 +2355,54 @@ mod tests {
     }
 
     #[test]
+    fn standing_capsule_contacts_a_mid_body_obstacle() {
+        use sl_physics::{Layers, PhysicsWorld, Shape, math::Affine};
+
+        // PB2 Class-D preset. After the step offset, the end spheres' vertical
+        // extents leave 0.14 m between them, entirely containing this thin rail.
+        let capsule = Capsule {
+            radius: 0.36,
+            height: 1.8,
+            step_offset: 0.22,
+            skin_width: 0.06,
+        };
+        let rail = Affine([
+            [0.2, 0.0, 0.0, 0.95],
+            [0.0, 0.08, 0.0, 1.07],
+            [0.0, 0.0, 2.0, 0.0],
+        ]);
+        let physics = PhysicsWorld::new(
+            Layers {
+                names: vec!["Player".into()],
+                collision_matrix: vec![1],
+            },
+            Vec::new(),
+            vec![(Shape::Box, rail, 0, false, 0, 0)],
+        );
+        let input = MotorSolveInput {
+            position_epoch: 0,
+            player_incarnation: None,
+            start: [0.40, 0.96, 0.0],
+            target: Some([0.90, 0.96, 0.0]),
+            capsule,
+            center: 0.0,
+            max_speed: 3.9,
+            jump_speed: 4.9,
+            slope_limit: 45.0,
+            gravity: [0.0; 3],
+            dt: 1.0 / 60.0,
+            vertical: Vertical::default(),
+            mask: 1,
+            ground_mask: 1,
+            excluded_instances: [u32::MAX; 16],
+        };
+        let actual = solve_motor(&physics, input, |_| {}).position;
+        let stop = 0.85 - capsule.radius - capsule.skin_width;
+        assert!((actual[0] - stop).abs() < 1e-4, "{actual:?}");
+        assert_eq!(actual[1], input.start[1]);
+    }
+
+    #[test]
     fn a_crouched_horizontal_sweep_clears_an_overhang_at_capsule_height() {
         use sl_physics::{Layers, PhysicsWorld, Shape, math::Affine};
 
