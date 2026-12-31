@@ -47,6 +47,21 @@ static (string, WeakReference)[] LoadAndUnload(string root, HashSet<string> meas
     labApi.GetType("LabApi.Features.Wrappers.Server", true)!.GetProperty("Port", Any)!.SetValue(null, (ushort)7777);
     labApi.GetType("LabApi.Loader.Features.Paths.PathManager", true)!.GetMethod("Use", Any)!.Invoke(null, [root]);
 
+    // A line names LabAPI and the plugin once, also when the plugin writes its own name.
+    MethodInfo line = labApi.GetType("LabApi.Features.Console.Logger", true)!.GetMethod("Line", Any)!;
+    foreach ((string source, string text, string expected) in new[]
+    {
+        ("BetterCoin", "[BetterCoin] Registered 38 effects.", "[SLForge:LabAPI] INFO: [BetterCoin] Registered 38 effects."),
+        ("BetterCoin", "Registered 38 effects.", "[SLForge:LabAPI] INFO: [BetterCoin] Registered 38 effects."),
+        ("BetterCoin", "[Other] text", "[SLForge:LabAPI] INFO: [BetterCoin] [Other] text"),
+        ("LabAPI", "Enabled a plugin", "[SLForge:LabAPI] INFO: Enabled a plugin"),
+    })
+    {
+        string written = (string)line.Invoke(null, [source, "INFO", text])!;
+        if (written != expected)
+            throw new InvalidOperationException($"The log line is \"{written}\" instead of \"{expected}\"");
+    }
+
     // How long the coroutines of the plugin take is told apart, also for one that the other one starts.
     Type meter = context.LoadFromAssemblyName(new("UnityEngine.CoreModule")).GetType("UnityEngine.PluginMeter", true)!;
     meter.GetField("Report", Any)!.SetValue(null, (Action<string, string, long>)((plugin, operation, _) => { measured.Add($"{plugin}: {operation}"); }));

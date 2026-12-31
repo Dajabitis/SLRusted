@@ -1,5 +1,9 @@
 # Changelog
 
+## Log lines of LabAPI plugins · unpublished, 2026-12-31
+
+- A line of a LabAPI plugin starts with `[LabAPI] [BetterCoin]`, and the plugin's name is there once, also when the plugin writes it itself.
+
 ## Physics, SCP-1509 and flamingos from the original's beta · unpublished, 2026-12-31
 
 - Walking on steep slopes and against steep faces, the ground of the surface, and how items bounce and spin are closer to the game.
