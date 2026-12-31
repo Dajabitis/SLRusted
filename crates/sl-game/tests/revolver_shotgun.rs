@@ -30,7 +30,11 @@ impl AmmoBank for Bank {
 }
 
 fn templates() -> Option<FirearmTemplates> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
+    let data = std::env::var_os("SLRUSTED_TEST_DATA").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"),
+        std::path::PathBuf::from,
+    );
+    let path = data.join("world/items.json");
     if !path.exists() {
         fixture_guard::missing(path.display());
         return None;
