@@ -1,5 +1,12 @@
 # Changelog
 
+## Newest fixes taken from the original's beta · unpublished, 2026-12-31
+
+- The log says so when players could not be disconnected while the server stops.
+- `role_trace` keeps the last 4096 changes and says how many older ones are gone. It grew without an end before.
+- With the optional adaptive physics rate, a long tick no longer makes one step more than its limit.
+- The monitor keeps the history of the profiler rows it shows, and publishing telemetry holds its lock shorter.
+
 ## Reloading LabAPI plugins frees their memory · unpublished, 2026-12-31
 
 - `slforge reload slforge.labapi` no longer leaves the old bridge and plugins in memory. With nine plugins the server grew by 268 MB in 20 reloads, and now by 35 MB, most of it in the first ones.
