@@ -11,7 +11,7 @@ use mirror_proto::{NetworkReader, NetworkWriter, ReadError};
 use crate::hume_shield::HumeProvider;
 use crate::motor::MobilityModifiers;
 
-use super::animator::{Job, JobKind, Op, RateParameter, Sequence};
+use super::animator::{DrawInputs, Job, JobKind, Op, RateParameter, Sequence, TriggeredSequences};
 use super::attachments::{AttachmentTable, param};
 use super::audio::AudioTemplate;
 use super::audio_penalty;
@@ -99,7 +99,10 @@ pub struct Template {
     primary: HitregParams,
     /// (`attachment UniqueComponentId`, buckshot hitreg) overrides.
     overrides: Vec<(i64, HitregParams)>,
-    /// Reload-branch sequences by (stock variant, all chambers empty).
+    /// Authored reload variants and default sequences for incomplete older extracts.
+    reload_selector: TriggeredSequences,
+    unload_selector: TriggeredSequences,
+    magazine_clutter: Vec<(u8, bool)>,
     reload_full: Sequence,
     reload_empty: Sequence,
     unload: Sequence,
@@ -173,23 +176,46 @@ impl Template {
         let double_action_clip = clip_index(&a["_doubleActionClip"]);
         let cocking_clip = clip_index(&a["_cockingClip"]);
         let decocking_clip = clip_index(&a["_decockingClip"]);
-        // The stock/rare/marauder clip variants carry identical server events; the first
-        // matching AnyState branch of each trigger is representative. `IsUnloaded` selects
-        // ReloadFromUnload (all chambers empty) vs the full reload.
-        let pick = |trigger: &str, unloaded: Option<bool>| {
-            super::animator::triggered_sequence(raw, trigger, &|name: &str| match name {
-                "IsUnloaded" => unloaded.map(|b| f32::from(u8::from(b))),
-                "StockId" => Some(0.0),
-                "RoleId" => Some(0.0),
-                "Random" => Some(0.0),
-                _ => None,
+        let magazine_clutter: Vec<_> = raw
+            .subcomponents
+            .iter()
+            .enumerate()
+            .filter_map(|(index, module)| {
+                if !module.script.ends_with(".ClutterDroppingModule") {
+                    return None;
+                }
+                let id = u8::try_from(index).ok()?;
+                let requires_empty =
+                    module.fields["server_magazine_drop"]["requires_empty"].as_bool()?;
+                Some((id, requires_empty))
             })
+            .collect();
+        let reload_selector = TriggeredSequences::parse(raw, "Reload", &magazine_clutter);
+        let unload_selector = TriggeredSequences::parse(raw, "Unload", &magazine_clutter);
+        let defaults = |unloaded: bool| {
+            move |name: &str| match name {
+                "IsUnloaded" => Some(f32::from(u8::from(unloaded))),
+                "StockId" | "RoleId" | "Random" => Some(0.0),
+                _ => None,
+            }
         };
-        let reload_full = pick("Reload", Some(false))?;
-        let reload_empty = pick("Reload", Some(true)).unwrap_or_else(|| reload_full.clone());
-        let unload = pick("Unload", None)?;
+        let reload_full = reload_selector.select(defaults(false))?.clone();
+        let reload_empty = reload_selector
+            .select(defaults(true))
+            .cloned()
+            .unwrap_or_else(|| reload_full.clone());
+        let unload = unload_selector.select(defaults(false))?.clone();
         let cock = super::animator::named_sequence(raw, "Cock_")?;
-        let decock = super::animator::named_sequence(raw, "DeCock")?;
+        let mut decock = super::animator::named_sequence(raw, "DeCock")?;
+        // Completion is the authored callback, not the end of the residual animation clip.
+        if let Some(index) = decock
+            .events
+            .iter()
+            .position(|(_, op)| *op == Op::EndDecock)
+        {
+            decock.length = decock.events[index].0;
+            decock.events.truncate(index);
+        }
         let spin = super::animator::named_sequence(raw, "Roulette")?;
         Some(Self {
             action: action as u8,
@@ -212,6 +238,9 @@ impl Template {
                 != 0,
             primary,
             overrides,
+            reload_selector,
+            unload_selector,
+            magazine_clutter,
             reload_full,
             reload_empty,
             unload,
@@ -326,12 +355,20 @@ impl Template {
     fn reloader_rpc(&self, header: u8, to: To) -> Effect {
         let mut w = NetworkWriter::new();
         sub(&mut w, self.reloader, header);
-        if self.randomize && header <= reloader::UNLOAD {
-            w.write_u8(rand::random());
-        }
         Effect::Rpc {
             to,
             payload: w.into_bytes(),
+        }
+    }
+
+    fn start_reloader_rpc(&self, header: u8, random: u8) -> Effect {
+        let mut payload = vec![self.reloader, header];
+        if self.randomize {
+            payload.push(random);
+        }
+        Effect::Rpc {
+            to: To::All,
+            payload,
         }
     }
 
@@ -359,6 +396,8 @@ pub struct State {
     job: Option<Job>,
     /// The job the decock animation chains into (`_afterDecockTrigger`).
     after_decock: Option<JobKind>,
+    /// Same AnimatorReloaderModuleBase random byte as the owner's / observers' Start RPC.
+    reload_random: u8,
     last_update: Option<f64>,
 }
 
@@ -434,7 +473,7 @@ impl State {
 
     /// (`IsReloading`, `IsUnloading`).
     pub fn reload_state(&self) -> (bool, bool) {
-        let kind = self.job.as_ref().map(|job| job.kind);
+        let kind = self.active_reload();
         (kind == Some(JobKind::Reload), kind == Some(JobKind::Unload))
     }
 
@@ -444,10 +483,16 @@ impl State {
         out.push(tmpl.chambers_sync(&self.chambers));
     }
 
-    fn reloading(&self) -> bool {
+    fn active_reload(&self) -> Option<JobKind> {
+        // The vanilla reloader sets IsReloading / IsUnloading before DecockAndPlayAnim.
         self.job
             .as_ref()
-            .is_some_and(|j| matches!(j.kind, JobKind::Reload | JobKind::Unload))
+            .map(|job| job.kind)
+            .filter(|kind| matches!(kind, JobKind::Reload | JobKind::Unload))
+            .or_else(|| {
+                self.after_decock
+                    .filter(|kind| matches!(kind, JobKind::Reload | JobKind::Unload))
+            })
     }
 
     pub fn allow_holster(&self, _tmpl: &Template) -> bool {
@@ -551,21 +596,10 @@ impl State {
         // the pull token resets; a running reload stops. The withheld-round refund goes
         // through `refund_withheld` (the caller owns the reserve).
         self.pull_token_used = false;
-        // The reload was accepted (the reloader is `IsReloading`) even while the decock
-        // animation is still chaining into it.
-        let reload_pending = self.reloading()
-            || self
-                .after_decock
-                .is_some_and(|kind| matches!(kind, JobKind::Reload | JobKind::Unload));
-        if reload_pending {
-            let unloading = self
-                .job
-                .as_ref()
-                .is_some_and(|job| job.kind == JobKind::Unload)
-                || self.after_decock == Some(JobKind::Unload);
+        if let Some(kind) = self.active_reload() {
             out.push(Effect::ReloadPhase {
                 phase: 2,
-                unloading,
+                unloading: kind == JobKind::Unload,
             });
             out.push(tmpl.reloader_rpc(reloader::STOP, To::All));
         }
@@ -729,12 +763,13 @@ impl State {
                 );
             if !allowed {
                 out.push(tmpl.reloader_rpc(reloader::REQUEST_REJECTED, To::Owner));
-                if !self.reloading() {
+                if self.active_reload().is_none() {
                     out.push(tmpl.reloader_rpc(reloader::STOP, To::All));
                 }
                 return Ok(true);
             }
-            out.push(tmpl.reloader_rpc(header, To::All));
+            self.reload_random = if tmpl.randomize { rand::random() } else { 0 };
+            out.push(tmpl.start_reloader_rpc(header, self.reload_random));
             out.push(Effect::ReloadPhase {
                 phase: 0,
                 unloading: !reload,
@@ -836,11 +871,33 @@ impl State {
     ) {
         // `IsUnloaded` (all chambers empty) selects ReloadFromUnload vs the full reload.
         let all_empty = self.chambers.iter().all(|c| *c == Chamber::Empty);
-        let sequence = match kind {
-            JobKind::Unload => tmpl.unload.clone(),
-            _ if all_empty => tmpl.reload_empty.clone(),
-            _ => tmpl.reload_full.clone(),
+        let inputs = DrawInputs {
+            table,
+            code,
+            chambered: self.chambered(),
+            magazine: self.ammo_stored(),
+            cocked: self.cocked,
         };
+        let parameters = |name: &str| match name {
+            "IsUnloaded" => Some(f32::from(u8::from(all_empty))),
+            "RoleId" => Some(f32::from(ctx.role)),
+            "Random" => Some(f32::from(self.reload_random) / 255.0),
+            _ => inputs.parameter(name),
+        };
+        let sequence = if kind == JobKind::Unload {
+            tmpl.unload_selector
+                .select(parameters)
+                .unwrap_or(&tmpl.unload)
+        } else {
+            tmpl.reload_selector
+                .select(parameters)
+                .unwrap_or(if all_empty {
+                    &tmpl.reload_empty
+                } else {
+                    &tmpl.reload_full
+                })
+        }
+        .clone();
         let speed = table
             .value_for_owner(code, param::RELOAD_SPEED_MULTIPLIER, ctx)
             .max(0.05);
@@ -926,6 +983,18 @@ impl State {
                         bank.add_ammo(tmpl.ammo_type, stored);
                         out.push(Effect::AmmoChanged);
                         out.push(tmpl.chambers_sync(&self.chambers));
+                    }
+                    Op::DropMagazineClutter(id) => {
+                        if tmpl
+                            .magazine_clutter
+                            .iter()
+                            .any(|&(module, requires_empty)| {
+                                module == id && (!requires_empty || self.ammo_stored() <= 0)
+                            })
+                        {
+                            // It is the discarded speedloader model, never a pickup or reserve change.
+                            out.push(Effect::DropMagazineClutter { sync_id: id });
+                        }
                     }
                     Op::WithholdAmmo => bank_ops.push(op),
                     Op::InsertAmmoFromClip => bank_ops.push(op),
@@ -1159,3 +1228,6 @@ impl State {
     ) {
     }
 }
+
+#[cfg(test)]
+mod parity_tests;
