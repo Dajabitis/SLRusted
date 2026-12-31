@@ -24,7 +24,12 @@ pub(super) fn prepare(sim: &mut Dynamics) {
                 .is_some_and(|c| {
                     c.is_enabled() && !c.is_sensor() && c.shape().as_cuboid().is_some()
                 });
-        let requested = if dt.is_finite()
+        #[cfg(feature = "experimental-ordinary-zero-spin-qa")]
+        let qa_eligible = sim.experimental_zero_spin_eligible.contains(&handle);
+        #[cfg(not(feature = "experimental-ordinary-zero-spin-qa"))]
+        let qa_eligible = true;
+        let requested = if qa_eligible
+            && dt.is_finite()
             && dt > 0.0
             && params.max_ccd_substeps <= 1
             && body.is_enabled()

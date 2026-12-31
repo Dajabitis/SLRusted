@@ -26,6 +26,10 @@ fn eligible(body: &r::RigidBody) -> bool {
 }
 
 pub(super) fn enroll(sim: &mut Dynamics, handle: r::RigidBodyHandle) {
+    #[cfg(feature = "experimental-ordinary-zero-spin-qa")]
+    if !sim.experimental_zero_spin_eligible.contains(&handle) {
+        return;
+    }
     if sim.contact_settings.is_some() && eligible(&sim.world.bodies[handle]) {
         if sim.experimental_raw_falls.insert(handle) {
             sim.inventory_falls.push(handle);
