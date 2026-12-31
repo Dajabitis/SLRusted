@@ -215,3 +215,8 @@ dotnet run -c Release --project slforge/labapi/SLForge.LabApi.Scanner -- <plugin
 Limits: members are compared by name, not by overload. Patches picked while running, and anything
 reached by reflection or by name, are not seen. That a member exists says nothing about whether it
 works. LabAPI's events were C# events and are now fields; plugins built for either are read.
+
+## License
+
+The bridge is under the [MIT license](LICENSE). Plugins made for LabAPI may have any license: using the bridge does not
+put them under the GPL. LabAPI itself is by Northwood Studios and not part of this repository.

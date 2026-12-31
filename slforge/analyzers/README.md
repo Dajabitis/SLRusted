@@ -104,8 +104,8 @@ The analyzer is not signed or published. It carries analyzer-package metadata (p
 `SLForge.Analyzers`, version `2.0.0` matching the SDK, output under `analyzers/dotnet/cs`,
 no `lib/` assembly) and can be packed locally with
 `dotnet pack slforge/analyzers/SLForge.Analyzers/SLForge.Analyzers.csproj -c Release -o artifacts`.
-No package is checked in, and no feed is configured. There is no top-level repository
-`LICENSE` at this snapshot; `THIRD-PARTY-NOTICES.md` records the third-party package terms
+No package is checked in, and no feed is configured. The analyzer is
+under the [license of the server](../../LICENSE); `THIRD-PARTY-NOTICES.md` records the third-party package terms
 without changing repository licensing.
 
 ## Build and test — local Q-DX-03 passed; CI pending

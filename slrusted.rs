@@ -353,7 +353,7 @@ fn package(root: &Path, jobs: usize) -> Result<()> {
     copy_files(&egg, &stage, |name| {
         name == "install.sh" || name == "start.sh"
     })?;
-    copy_files(&egg, &stage, |name| name == "LICENSE-NOTICE.txt")?;
+    write_license(root, &stage)?;
     write_notices(root, &stage.join("THIRD-PARTY-NOTICES.txt"))?;
     let parts = stage.join("package");
     copy_files(&egg, &parts, |name| name.ends_with(".toml"))?;
@@ -394,6 +394,8 @@ fn package(root: &Path, jobs: usize) -> Result<()> {
 }
 
 const HOST: &str = "slforge/greenfield/SLForge.Host.Game";
+/// Where people find the source of a package.
+const SOURCE: &str = "https://github.com/Dajabitis/SLRusted";
 const BRIDGE: &str = "slforge/labapi/SLForge.LabApi";
 const MANAGED_OUTPUT: &str = "bin/Release/net10.0";
 
@@ -516,6 +518,34 @@ fn copy_files(from: &Path, to: &Path, wanted: impl Fn(&str) -> bool) -> Result<(
     if copied == 0 {
         bail!("Nothing to copy from {}", from.display());
     }
+    Ok(())
+}
+
+/// The license of the server, and where the source of this build is, as the GPL asks for.
+fn write_license(root: &Path, stage: &Path) -> Result<()> {
+    copy_files(root, stage, |name| {
+        name == "LICENSE" || name == "PLUGIN-EXCEPTION.md"
+    })?;
+    let sdk = root.join("slforge/SLForge.SDK/LICENSE");
+    copy_file(&sdk, &stage.join("LICENSE-MIT.txt"))?;
+    let git = |args: &[&str]| -> Result<String> {
+        let output = Command::new("git").current_dir(root).args(args).output()?;
+        if !output.status.success() {
+            bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+    let commit = git(&["rev-parse", "HEAD"]).context("The source of the package is unknown")?;
+    let changed = if git(&["status", "--porcelain"])?.is_empty() {
+        ""
+    } else {
+        "\nIt was built with changes that are not there. Do not give it to others without them."
+    };
+    let notice = fs::read_to_string(root.join("tools/egg/LICENSE-NOTICE.txt"))?;
+    fs::write(
+        stage.join("LICENSE-NOTICE.txt"),
+        format!("{notice}\nSource of this build: {SOURCE}/tree/{commit}{changed}\n"),
+    )?;
     Ok(())
 }
 

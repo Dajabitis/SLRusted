@@ -1,5 +1,10 @@
 # Changelog
 
+## License · unpublished, 2027-01-01
+
+- The server is under the GPL-3.0, with an exception that leaves plugins any license. The SLForge SDK, the plugin templates and the LabAPI bridge are under the MIT license.
+- The package holds these licenses and says which commit it was built from.
+
 ## Players out of sight · unpublished, 2026-12-31
 
 - A player is only told the positions of others within 36 m, or 100 m on the surface, as in the game. Everyone was sent everyone, so a wallhack showed the whole facility. This also keeps the levels apart: nobody in Light Containment is told of Heavy Containment, the Entrance Zone or the surface.

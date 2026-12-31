@@ -10,7 +10,8 @@ The egg `tools/egg/egg-slrusted.json` is for Pterodactyl, Pelican and Calagopus 
 
 writes `dist/slrusted.zip` and `dist/egg-slrusted.json`. It needs `zig`, `cargo-zigbuild`, the .NET 10
 SDK, Python and `zip`. The packaged server runs with glibc 2.36 or later. Nothing from the game is in the ZIP.
-`THIRD-PARTY-NOTICES.txt` in it has the licenses of the libraries; `tools/egg/notices.py` collects them.
+`LICENSE-NOTICE.txt` in it says which license is for what and where the source of the build is.
+`THIRD-PARTY-NOTICES.txt` has the licenses of the libraries; `tools/egg/notices.py` collects them.
 
 The package brings its own .NET 10, Microsoft's portable one, so the server also runs in an image without
 .NET. `dotnet_root` in `.config/SLForge/slforge.toml` selects it; an update adds the line to older files.
