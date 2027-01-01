@@ -15,7 +15,7 @@ It is unofficial, not affiliated with Northwood Studios, and contains no game fi
 - **LabAPI plugins:** simple ones run, with Harmony patches too. Bigger ones may still miss something.
 - **SLForge:** more events and functions for plugins, plugins from ZIP files, permissions shared with LabAPI.
 - **Map editor:** built into the server and compatible with ProjectMER, with a Tool Gun and OBJ import.
-- **Ranks and permissions:** the `perm` command, like [LuckPerms](https://luckperms.net/). It replaces the ranks from `config_remoteadmin.txt`.
+- **Ranks and permissions:** the `perm` command, like [LuckPerms](https://luckperms.net/). It replaces the ranks from `config_remoteadmin.txt`. They can also be changed [in the browser](https://dajabitis.github.io/SLRusted-PermEditor/).
 - **Profiler:** the `rspark` command shows TPS and what slows the server down, down to the methods of each plugin, and makes an HTML report. Like [spark](https://spark.lucko.me/) for Minecraft.
 - **Game panels:** an egg for Pterodactyl, Pelican and Calagopus.
 - **Fixes:** bugs found while playing and testing.
