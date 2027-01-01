@@ -13,7 +13,7 @@ A bug that the [original](https://github.com/klo344343/SLRusted) has too can be 
 ## Changing the code
 
 1. Fork the repository and make a branch from `dev`.
-2. Build and start the server with `./slrusted.sh`, or `slrusted.bat` on Windows. [What you need](README.md#start)
+2. Build and start the server with `./slrusted.sh`, or `slrusted.bat` on Windows. [What you need](README.md#build-it-yourself)
 3. Make one change per pull request. For something big, open an issue first, so that no work is wasted.
 4. Open the pull request against `dev`.
 

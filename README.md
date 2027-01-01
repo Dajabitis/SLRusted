@@ -20,7 +20,16 @@ It is unofficial, not affiliated with Northwood Studios, and contains no game fi
 - **Game panels:** an egg for Pterodactyl, Pelican and Calagopus.
 - **Fixes:** bugs found while playing and testing.
 
-## Start
+## Download
+
+Ready packages are in the [releases](https://github.com/Dajabitis/SLRusted/releases):
+
+- **Game panel:** import `egg-slrusted.json`. It downloads and installs the rest. [How to use it](docs/EGG.md)
+- **Windows:** `slrusted-windows.zip` has only the server program, without plugins. You make the `data` folder yourself.
+
+`Nightly` there is the newest build and can have bugs.
+
+## Build it yourself
 
 You need [Rust](https://rustup.rs), `cargo install rust-script` and a `data` folder made from your own copy of
 the game. [How to make it](docs/OPERATIONS.md#2-private-data-generation) For plugins you also need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
