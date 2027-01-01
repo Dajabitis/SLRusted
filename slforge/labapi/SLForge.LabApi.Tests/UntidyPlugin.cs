@@ -50,6 +50,13 @@ internal static class DoorPatch
     private static void Prefix() { }
 }
 
+/// <summary>A second patch of the same method makes Harmony look up the first one again.</summary>
+[HarmonyPatch(typeof(DoorEvents), nameof(DoorEvents.TriggerAction))]
+internal static class SecondDoorPatch
+{
+    private static void Postfix() { }
+}
+
 public sealed class Everything : IPermissionsProvider
 {
     public string[] GetPermissions(Player player) => [];

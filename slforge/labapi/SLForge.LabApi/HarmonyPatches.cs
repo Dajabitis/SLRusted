@@ -112,8 +112,13 @@ internal static class HarmonyPatches
             return;
         string[] owners = [.. Patched().SelectMany(PatchesOf)
             .Where(patch => AssemblyLoadContext.GetLoadContext(patch.From) == plugins).Select(patch => patch.Owner).Append(OwnId).Distinct()];
-        foreach (string owner in owners)
-            Harmony.GetMethod("UnpatchAll", [typeof(string)])!.Invoke(Activator.CreateInstance(Harmony, owner), [owner]);
+        // By owner, as UnpatchAll() looks for the method of a patch, and that may be the one of an older bridge.
+        Type kind = _harmony.GetType("HarmonyLib.HarmonyPatchType", throwOnError: true)!;
+        MethodInfo unpatch = Harmony.GetMethod("Unpatch", [typeof(MethodBase), kind, typeof(string)])!;
+        object harmony = Activator.CreateInstance(Harmony, OwnId)!;
+        foreach (MethodBase method in Patched())
+            foreach (string owner in PatchesOf(method).Select(patch => patch.Owner).Intersect(owners).ToArray())
+                unpatch.Invoke(harmony, [method, Enum.Parse(kind, "All"), owner]);
         ForgetUnpatched();
         _harmony = null;
         PatchedMethods.Refresh();

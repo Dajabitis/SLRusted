@@ -1,5 +1,9 @@
 # Changelog
 
+## Reload of LabAPI plugins · unpublished, 2027-01-01
+
+- After a reload Harmony could take a patch from the old copy of a plugin, which then stayed in memory and could still run. Every loaded copy has an id of its own now.
+
 ## Ranks in one line · unpublished, 2026-12-31
 
 - `perm export line` gives all ranks, players and permissions as one line, without the log. `perm import <line> confirm` loads it on another server. Only the server console can do both, and what was there is saved first.

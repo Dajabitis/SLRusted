@@ -54,8 +54,23 @@ internal sealed class PluginAssemblies : AssemblyLoadContext
     private Assembly Read(string file)
     {
         byte[] image = File.ReadAllBytes(file);
+        GiveOwnId(image);
         using MemoryStream stream = new(image, writable: false);
         return LoadFromStream(stream);
+    }
+
+    /// <summary>
+    /// Harmony remembers a patch by the id of its module. After a reload the old copy of a plugin may still be in
+    /// memory, and with the same id Harmony would take either of them.
+    /// </summary>
+    private static void GiveOwnId(byte[] image)
+    {
+        using PEReader file = new(new MemoryStream(image, writable: false));
+        MetadataReader reader = file.GetMetadataReader();
+        Guid id = reader.GetGuid(reader.GetModuleDefinition().Mvid);
+        Span<byte> metadata = image.AsSpan(file.PEHeaders.MetadataStartOffset, file.PEHeaders.MetadataSize);
+        int at = metadata.IndexOf(id.ToByteArray());
+        Guid.NewGuid().TryWriteBytes(metadata[at..]);
     }
 
     /// <summary>What the assembly uses of the game that the stand-ins lack. Reaching one of these throws.</summary>

@@ -16,11 +16,18 @@ try
 
     List<(string Name, WeakReference Context)> gone = [];
     HashSet<string> measured = [];
+    HashSet<Guid> copies = [];
     for (int i = 0; i < Reloads; i++)
-        gone.AddRange(LoadAndUnload(root, measured));
+        gone.AddRange(LoadAndUnload(root, measured, copies));
     if (!measured.SetEquals(new[] { "Enable", "Forever", "Once" }.Select(method => $"SLForge.LabApi.Tests: UntidyPlugin.{method}()")))
     {
         Console.WriteLine($"FAIL: measured {string.Join(", ", measured)}");
+        return 1;
+    }
+    // Harmony finds the method of a patch by the id of its file. With the same id it may take the old copy.
+    if (copies.Count != Reloads)
+    {
+        Console.WriteLine($"FAIL: {Reloads} copies of the plugin have {copies.Count} ids");
         return 1;
     }
     // Harmony holds on to the last method it has patched, until it patches another one.
@@ -39,7 +46,7 @@ finally { Directory.Delete(root, recursive: true); }
 
 // Nothing of the bridge may stay in a variable of the caller.
 [MethodImpl(MethodImplOptions.NoInlining)]
-static (string, WeakReference)[] LoadAndUnload(string root, HashSet<string> measured)
+static (string, WeakReference)[] LoadAndUnload(string root, HashSet<string> measured, HashSet<Guid> copies)
 {
     BridgeContext context = new();
     Assembly bridge = context.LoadFromAssemblyName(new("SLForge.LabApi"));
@@ -73,6 +80,7 @@ static (string, WeakReference)[] LoadAndUnload(string root, HashSet<string> meas
     if (((System.Collections.ICollection)loaderType.GetField("_enabled", Any)!.GetValue(loader)!).Count != 1)
         throw new InvalidOperationException("The test plugin was not enabled");
     AssemblyLoadContext plugins = AssemblyLoadContext.All.Last(one => one.Name == "LabAPI plugins");
+    copies.Add(plugins.Assemblies.Single(one => one.GetName().Name == "SLForge.LabApi.Tests").ManifestModule.ModuleVersionId);
 
     Type entry = bridge.GetType("SLForge.LabApi.LabApiPlugin", true)!;
     object plugin = Activator.CreateInstance(entry)!;
