@@ -133,6 +133,10 @@ pub(crate) struct Motor {
     sent_stamina: u8,
     vertical: Vertical,
     frame_velocity: Vec3,
+    /// The jump controller entered a jump, not merely an ungrounded fall.
+    pub(super) jumping: bool,
+    /// Resolved `FirstPersonMovementModule.MaxMovementSpeed` for sensory ping tolerance.
+    pub(super) max_movement_speed: f32,
     /// `_fallDamageImmunity` was started at this time.
     immunity_since: f64,
     /// `_lastOverrideTime`, expressed as the shared planning `Cooldown`.
@@ -187,6 +191,8 @@ impl Motor {
             crouch: Crouch::default(),
             vertical: Vertical::default(),
             frame_velocity: [0.0; 3],
+            jumping: false,
+            max_movement_speed: 0.0,
             immunity_since: now,
             // FpcMotor constructs a running Stopwatch, so the first correction is also delayed.
             override_cooldown: Cooldown::from_last_use(OVERRIDE_COOLDOWN, now),
@@ -208,6 +214,7 @@ impl Motor {
         self.noclip_exit_anchor = None;
         self.position_epoch = self.position_epoch.wrapping_add(1);
         self.vertical.reset();
+        self.jumping = false;
         self.frame_velocity = [0.0; 3];
         self.footstep_phase = 0.0;
         self.flamingo_relocation = None;
@@ -380,6 +387,7 @@ struct MotorSolveOutput {
     position: Vec3,
     vertical: Vertical,
     landed: Option<f32>,
+    jumped: bool,
     /// Intended velocity before sweep/clamp: `FpcMotor.MoveDirection` can still point
     /// into a pane when the collider prevents actual displacement.
     move_direction: Vec3,
@@ -619,6 +627,7 @@ fn solve_motor(
         position,
         vertical,
         landed: step.landed,
+        jumped: step.jumped,
         move_direction,
     }
 }
@@ -1735,14 +1744,15 @@ impl Session {
         } else {
             f32::MAX
         };
+        motor.max_movement_speed = role_speed.min(
+            inv_speed_limit
+                .min(status_mobility.movement_speed_limit)
+                .min(scp953_limit),
+        );
         let max_horiz_speed = if lock_grace || strangle_locked {
             0.0
         } else {
-            role_speed.min(
-                inv_speed_limit
-                    .min(status_mobility.movement_speed_limit)
-                    .min(scp953_limit),
-            )
+            motor.max_movement_speed
         };
         let jump_speed = scp096_jump
             .or(scp939_jump)
@@ -1784,6 +1794,7 @@ impl Session {
                 ];
             }
             motor.update_noclip(now);
+            motor.jumping = false;
         } else if let (Some(physics), Some(mask)) = (&self.physics, player_mask) {
             let capsule = Capsule {
                 radius,
@@ -1944,6 +1955,9 @@ impl Session {
                 breakneck_direction = Some(solved.move_direction);
             }
             motor.vertical = solved.vertical;
+            if was_grounded || solved.jumped {
+                motor.jumping = solved.jumped;
+            }
             fpc.grounded = motor.vertical.grounded;
             landing = solved
                 .landed
@@ -3083,6 +3097,7 @@ mod tests {
                     position,
                     vertical,
                     landed: step.landed,
+                    jumped: step.jumped,
                     move_direction: expected_direction,
                 }
             );
