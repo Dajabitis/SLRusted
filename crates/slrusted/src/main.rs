@@ -3096,6 +3096,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
     if let Some(steps) = first_steps {
         log_color(steps, ConsoleColor::Yellow);
     }
+    session.set_persistent_overwatch(admin_data.permissions.persistent_overwatch());
     for w in admin_data.permissions.warnings() {
         log_color(w, ConsoleColor::Yellow);
     }
