@@ -2863,6 +2863,28 @@ impl AdminToys {
         self.set_var(net_id, "InteractionDuration", json!(duration), world)
     }
 
+    /// `InvisibleInteractableToy.NetworkShape`.
+    pub(crate) fn set_interactable_shape(
+        &mut self,
+        net_id: u32,
+        shape: i32,
+        world: &mut World,
+    ) -> bool {
+        let Some(toy) = self.toys.get_mut(&net_id) else {
+            return false;
+        };
+        if toy.searchable.is_none() || !(0..COLLIDER_SHAPES.len() as i32).contains(&shape) {
+            return false;
+        }
+        toy.searchable_shape = shape;
+        self.set_var(net_id, "Shape", json!(shape), world)
+    }
+
+    /// The kind and parent of a toy, for plugins.
+    pub(crate) fn plugin_facts(&self, net_id: u32) -> Option<(ToyKind, u32)> {
+        self.toys.get(&net_id).map(|toy| (toy.kind, toy.parent))
+    }
+
     /// `SpeakerToy.NetworkControllerId`: the audio channel the playback listens to.
     pub fn set_speaker_controller(
         &mut self,

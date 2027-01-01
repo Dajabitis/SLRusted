@@ -270,6 +270,22 @@ impl Session {
         true
     }
 
+    /// `TeslaGate.RpcInstantBurst` for a plugin. False while the gate is busy.
+    pub(in crate::session) fn plugin_burst_tesla(
+        &mut self,
+        gate: u32,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> bool {
+        if self.teslas.scp079_burst(gate).is_none() {
+            return false;
+        }
+        let reason = Some(REASON_SCP079);
+        self.tesla_rpc(gate, RPC_INSTANT_BURST, reason, world, server, now);
+        true
+    }
+
     fn tesla_rpc(
         &self,
         id: u32,

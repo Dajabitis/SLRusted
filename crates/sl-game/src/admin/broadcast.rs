@@ -12,7 +12,7 @@ const RPC_ADD_ELEMENT: &str =
     "System.Void Broadcast::RpcAddElement(System.String,System.UInt16,Broadcast/BroadcastFlags)";
 const TARGET_ADD_ELEMENT: &str = "System.Void Broadcast::TargetAddElement(Mirror.NetworkConnection,System.String,System.UInt16,Broadcast/BroadcastFlags)";
 const RPC_CLEAR_ELEMENTS: &str = "System.Void Broadcast::RpcClearElements()";
-const TARGET_CLEAR_ELEMENTS: &str =
+pub(crate) const TARGET_CLEAR_ELEMENTS: &str =
     "System.Void Broadcast::TargetClearElements(Mirror.NetworkConnection)";
 
 /// `Broadcast.BroadcastFlags`.

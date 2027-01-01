@@ -7,14 +7,27 @@ using BasePedestal = MapGeneration.Distributors.PedestalScpLocker;
 
 namespace LabApi.Features.Wrappers;
 
-/// <summary>There is one object for each locker. Only those that were met or used are known.</summary>
-public class Locker
+/// <summary>There is one object for each locker.</summary>
+public class Locker : Structure
 {
     private protected Locker(BaseLocker locker)
     {
         Base = locker;
-        Chambers = [.. locker.Chambers.Select((chamber, index) => new LockerChamber(chamber, (byte)index))];
+        Chambers = [.. locker.Chambers.Select((chamber, index) => new LockerChamber(chamber, (byte)index) { Locker = this })];
+        Put("Locker");
     }
+
+    private LockerState? State => LockerState.All.Now.Find(state => state.Id == Id);
+    private protected override uint Id => Base.netId;
+    private protected override PlaceState? Place => State?.Place;
+    private protected override UnityEngine.Component Part => Base;
+    internal uint[] ContentsOf(byte chamber) => State?.Contents.ElementAtOrDefault(chamber) ?? [];
+
+    public static new IReadOnlyCollection<Locker> List => [.. LockerState.All.Now.Select(state => Of(state.Id))];
+    public bool IsEmpty => Chambers.All(chamber => chamber.IsEmpty);
+    public void ClearAllChambers() { foreach (LockerChamber chamber in Chambers) chamber.RemoveAllItems(); }
+    public void OpenAllChambers() { foreach (LockerChamber chamber in Chambers) chamber.IsOpen = true; }
+    public void CloseAllChambers() { foreach (LockerChamber chamber in Chambers) chamber.IsOpen = false; }
 
     public static Dictionary<BaseLocker, Locker> Dictionary { get; } = [];
 
@@ -91,6 +104,18 @@ public class LockerChamber
     internal LockerChamber(BaseChamber chamber, byte id) => (Base, Id) = (chamber, id);
     public BaseChamber Base { get; }
     public byte Id { get; }
+    /// <summary>Null in an event about one the server does not tell about.</summary>
+    public Locker? Locker { get; internal init; }
+
+    /// <summary>What lies in it and has been spawned. The game spawns some of it when the chamber opens.</summary>
+    public IEnumerable<Pickup> GetAllItems() => Locker?.ContentsOf(Id).Select(Pickup.At).OfType<Pickup>() ?? [];
+    public bool IsEmpty => !GetAllItems().Any();
+    public void RemoveAllItems() { foreach (Pickup pickup in GetAllItems().ToArray()) pickup.Destroy(); }
+    public void RemoveItem(Pickup pickup)
+    {
+        if (GetAllItems().Contains(pickup))
+            pickup.Destroy();
+    }
     public bool IsOpen { get => Base.IsOpen; set => Base.SetDoor(value, null); }
     public bool CanInteract => Base.CanInteract;
     public DoorPermissionFlags RequiredPermissions => Base.RequiredPermissions;

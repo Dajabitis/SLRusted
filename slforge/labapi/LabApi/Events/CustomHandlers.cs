@@ -1,5 +1,7 @@
 using System.Reflection;
 using LabApi.Events.Arguments.PlayerEvents;
+using LabApi.Events.Arguments.ScpEvents;
+using LabApi.Events.Arguments.Scp0492Events;
 using LabApi.Events.Arguments.Scp049Events;
 using LabApi.Events.Arguments.Scp096Events;
 using LabApi.Events.Arguments.Scp079Events;
@@ -220,6 +222,35 @@ public abstract class CustomEventsHandler
     public virtual void OnScp3114StrangleStarted(Scp3114StrangleStartedEventArgs ev) { }
     public virtual void OnScp3114StartDancing(Scp3114StartingDanceEventArgs ev) { }
     public virtual void OnScp3114Dance(Scp3114StartedDanceEventArgs ev) { }
+
+    public virtual void OnPlayerAimedWeapon(PlayerAimedWeaponEventArgs ev) { }
+    public virtual void OnPlayerInteractedToy(PlayerInteractedToyEventArgs ev) { }
+    public virtual void OnPlayerSearchedToy(PlayerSearchedToyEventArgs ev) { }
+    public virtual void OnPlayerChangedNickname(PlayerChangedNicknameEventArgs ev) { }
+    public virtual void OnPlayerFlippedCoin(PlayerFlippedCoinEventArgs ev) { }
+    public virtual void OnPlayerEnteredHazard(PlayerEnteredHazardEventArgs ev) { }
+    public virtual void OnPlayerLeftHazard(PlayerLeftHazardEventArgs ev) { }
+    public virtual void OnScpHumeShieldBroken(ScpHumeShieldBrokenEventArgs ev) { }
+    public virtual void OnScp0492StartedConsumingCorpse(Scp0492StartedConsumingCorpseEventArgs ev) { }
+    public virtual void OnScp0492ConsumedCorpse(Scp0492ConsumedCorpseEventArgs ev) { }
+    public virtual void OnScp049SenseLostTarget(Scp049SenseLostTargetEventArgs ev) { }
+    public virtual void OnScp049SenseKilledTarget(Scp049SenseKilledTargetEventArgs ev) { }
+    public virtual void OnScp079AuxChanged(Scp079AuxChangedEventArgs ev) { }
+    public virtual void OnScp079LeveledUp(Scp079LeveledUpEventArgs ev) { }
+    public virtual void OnScp079MapToggled(Scp079MapToggledEventArgs ev) { }
+    public virtual void OnScp096ChangedState(Scp096ChangedStateEventArgs ev) { }
+    public virtual void OnScp106ChangedVigor(Scp106ChangedVigorEventArgs ev) { }
+    public virtual void OnScp106ChangedSubmersionStatus(Scp106ChangedSubmersionStatusEventArgs ev) { }
+    public virtual void OnScp914ProcessedPickup(Scp914ProcessedPickupEventArgs ev) { }
+    public virtual void OnScp914ProcessedInventoryItem(Scp914ProcessedInventoryItemEventArgs ev) { }
+    public virtual void OnServerMapGenerated(MapGeneratedEventArgs ev) { }
+    public virtual void OnServerPickupCreated(PickupCreatedEventArgs ev) { }
+    public virtual void OnServerPickupDestroyed(PickupDestroyedEventArgs ev) { }
+    public virtual void OnServerDoorLockChanged(DoorLockChangedEventArgs ev) { }
+    public virtual void OnServerElevatorSequenceChanged(ElevatorSequenceChangedEventArgs ev) { }
+    public virtual void OnServerModifiedFactionInfluence(ModifiedFactionInfluenceEventArgs ev) { }
+    public virtual void OnServerWaveTeamSelected(WaveTeamSelectedEventArgs ev) { }
+    public virtual void OnServerCassieQueuedAnnouncement(CassieQueuedAnnouncementEventArgs ev) { }
 }
 
 public static class CustomHandlersManager

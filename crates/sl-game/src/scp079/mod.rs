@@ -835,7 +835,7 @@ impl Scp079 {
     }
 
     /// `Scp079AuxManager.CurrentAux` setter.
-    fn set_aux(&mut self, p: &Params, value: f32) {
+    pub(crate) fn set_aux(&mut self, p: &Params, value: f32) {
         self.aux = value.clamp(0.0, self.max_aux(p));
     }
 

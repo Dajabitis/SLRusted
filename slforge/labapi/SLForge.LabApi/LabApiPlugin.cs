@@ -37,6 +37,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
     private readonly PlayerActions _actions = new();
     private readonly SeenRoles _seenRoles = new();
     private readonly Corpses _corpses = new();
+    private readonly Watched _watched = new();
     private PluginLoader? _loader;
     private Newcomers? _newcomers;
 
@@ -106,11 +107,15 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
             foreach (Player player in Player.List)
                 player.ReadConnection();
             Respawning.WaveManager.Refresh();
+            // Events that hold an action can only tell what was known before.
+            _ = (GeneratorState.All.Now, TeslaState.All.Now, CameraState.All.Now);
         }
         Timing.Update();
         UnityEngine.Scene.Update();
+        AdminToy.Follow();
         _seenRoles.Update();
         _seenRooms.Update();
+        _watched.Update();
         DisplayCanvas.Flush(error => Logger.Write("LabAPI", "ERROR", $"A plugin failed when a screen was ready: {error}"));
         ServerSpecificSettingsSync.Update(error => Logger.Write("LabAPI", "ERROR", $"A plugin failed when a player had changed a setting: {error}"));
     }
@@ -141,6 +146,8 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
         _respawned.Clear();
         Room.ForgetAll();
         Aims.ForgetAll();
+        ForgetFacility();
+        global::LabApi.Features.Stores.CustomDataStore.ForgetAll();
         UnityEngine.PluginMeter.Report = null;
         Player.RoleSet = null;
         Player.Entering = null;
@@ -153,12 +160,18 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
     /// </summary>
     private void Subscribe()
     {
-        Events.Server.WaitingForPlayersEntered(_ => TryPostToOwner(ServerEvents.WaitingForPlayers.Invoke));
+        Events.Server.WaitingForPlayersEntered(_ => TryPostToOwner(() =>
+        {
+            ServerEvents.MapGenerated.Invoke(new(Map.Seed));
+            ServerEvents.WaitingForPlayers.Invoke();
+        }));
         Events.Server.RoundStarted(_ => TryPostToOwner(ServerEvents.RoundStarted.Invoke));
         Events.Server.RoundRestarted(_ => TryPostToOwner(() =>
         {
             Hazards.SinkholeEnvironmentalHazard.ForgetMade();
             Aims.ForgetAll();
+            ForgetFacility();
+            _watched.Forget();
             ServerEvents.RoundRestarted.Invoke();
         }));
         Events.Server.RoundEnded(ended => TryPostToOwner(() =>
@@ -225,6 +238,18 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
         }));
     }
 
+    /// <summary>The next map has others.</summary>
+    private static void ForgetFacility()
+    {
+        DoorPlace.ForgetAll();
+        Generator.ForgetAll();
+        Tesla.ForgetAll();
+        Camera.ForgetAll();
+        LightsController.ForgetAll();
+        Hazard.ForgetAll();
+        AdminToy.ForgetAll();
+    }
+
     private void Left(uint netId)
     {
         _raised.RemoveAll(change => change.NetId == netId);
@@ -236,6 +261,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
         if (player.IsReady)
             PlayerEvents.Left.Invoke(new PlayerLeftEventArgs(player));
         player.Leave();
+        global::LabApi.Features.Stores.CustomDataStore.Forget(player);
         DisplayCanvas.Forget(player.ReferenceHub);
         ServerSpecificSettingsSync.Forget(player.ReferenceHub);
         PlayerRoles.Spectating.SpectatableVisibilityManager.Forget(player.ReferenceHub);

@@ -21,6 +21,7 @@ pub(crate) mod permissions;
 mod players;
 mod screens;
 mod settings;
+mod world_request;
 use aim::{
     door_deny, door_facts, elevator_facts, grenade_throw, locker_change, locker_facts,
     player_camera, ray_aim, throwable_change, warhead_panel,
@@ -56,6 +57,7 @@ use screens::{
     screen_open, screen_show, screen_style, screen_text,
 };
 use settings::{settings_define, settings_next, settings_send, settings_update};
+use world_request::world_request;
 
 fn accepted(value: bool) -> i32 {
     if value { 0 } else { 2 }
@@ -2005,6 +2007,7 @@ pub(super) fn table() -> GameplayApiV1 {
         throwable_change,
         grenade_throw,
         player_camera,
+        world_request,
     }
 }
 

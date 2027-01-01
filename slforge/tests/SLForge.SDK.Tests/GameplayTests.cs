@@ -31,7 +31,7 @@ internal static unsafe partial class Program
         Check(!default(Item).Exists && !default(Item).IsCurrent && !default(Item).TryDrop(), "unassigned item needs no capability");
         Check(!default(Firearm).TryRead(out _) && !default(Firearm).TrySetAttachments(1, out var absentCode)
             && absentCode == 0, "unassigned firearm needs no capability");
-        Check(sizeof(GameplayApiNative) == 167 * IntPtr.Size, "gameplay table layout");
+        Check(sizeof(GameplayApiNative) == 168 * IntPtr.Size, "gameplay table layout");
         Check(sizeof(FirearmStateNative) == 32 && sizeof(PickupStateNative) == 52 &&
               sizeof(RoomStateNative) == 40 && sizeof(DoorStateNative) == 44 &&
               sizeof(RoundStateNative) == 24 && sizeof(WaveStateNative) == 24 &&
@@ -116,6 +116,7 @@ internal static unsafe partial class Program
             RayAim = &GAim, DoorFacts = &GDoorFacts, DoorDeny = &GDoorDeny, LockerFacts = &GLockerFacts, LockerChange = &GLockerChange,
             ElevatorFacts = &GElevatorFacts, WarheadPanel = &GWarheadPanel, ThrowableChange = &GThrowableChange, GrenadeThrow = &GGrenadeThrow,
             PlayerCamera = &GCamera,
+            WorldRequest = &GWorldRequest,
         };
 
     static void ServerSettingsTests()
@@ -139,6 +140,7 @@ internal static unsafe partial class Program
         NewcomerTests();
         CorpseTests();
         PermissionTests();
+            WorldRequestTests();
         MotionTests();
         Expect<ArgumentException>(() => SlForgeGame.SetGameplayApi(default));
         var p = Player.GetByConnectionId(ConnectionId);

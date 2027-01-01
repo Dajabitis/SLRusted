@@ -4,6 +4,7 @@ using System.Text;
 using SLForge.SDK.Events;
 using SLForge.SDK.Features.Players;
 using SLForge.SDK.Plugin;
+using SLForge.SDK.World;
 
 /// <summary>What the server decides is tested in Rust; here is what plugins send and get.</summary>
 internal static unsafe partial class Program
@@ -75,6 +76,28 @@ internal static unsafe partial class Program
         string asked = Encoding.UTF8.GetString(bytes, length);
         AskedPermissions.Add($"{who} {asked}");
         *given = asked.EndsWith("yes", StringComparison.OrdinalIgnoreCase) || asked == "fixture.CustomPermission" ? 1 : 0;
+        return 0;
+    }
+
+    static void WorldRequestTests()
+    {
+        var player = Player.GetByConnectionId(ConnectionId);
+        Check(WorldRequests.TryAsk("""{"op":"teslas"}""", out string answer) && answer == """["0",{"op":"teslas"}]""", "about the world");
+        Check(WorldRequests.TryAsk("""{"op":"player"}""", out answer, player) && answer.StartsWith($"[\"{player.Handle.Id}\"", StringComparison.Ordinal), "about a player");
+        string text = $$"""{"op":"intercom","text":"{{new string('x', 5000)}}"}""";
+        Check(WorldRequests.TryAsk(text, out answer) && answer.Contains(text, StringComparison.Ordinal), "longer than the first buffer");
+        Check(!WorldRequests.TryAsk("""{"op":"lockers"}""", out answer) && answer is null, "refused");
+        Expect<ArgumentException>(() => WorldRequests.TryAsk(" ", out _));
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int GWorldRequest(IntPtr c, SLForge.SDK.EntityHandle h, byte* bytes, int length, byte* reply, int capacity, int* count)
+    {
+        string asked = Encoding.UTF8.GetString(bytes, length);
+        byte[] answer = Encoding.UTF8.GetBytes(asked.Contains("\"lockers\"") ? "-no lockers" : $"+[\"{h.Id}\",{asked}]");
+        *count = answer.Length;
+        if (answer.Length > capacity) return 4;
+        answer.CopyTo(new Span<byte>(reply, capacity));
         return 0;
     }
 

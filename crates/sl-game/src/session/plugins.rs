@@ -8,3 +8,4 @@ pub mod items;
 pub mod players;
 pub mod screens;
 pub mod settings;
+pub mod world;

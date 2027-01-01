@@ -181,6 +181,8 @@ namespace PlayerRoles.PlayableScps.Scp079.Cameras
 
 namespace PlayerRoles.PlayableScps.Scp096
 {
+    public enum Scp096RageState : byte { Docile, Distressed, Enraged, Calming }
+
     public class Scp096Role : FpcStandardScp, ISubroutinedRole
     {
         internal Scp096Role(ReferenceHub? hub) : base(RoleTypeId.Scp096, hub) { }

@@ -1,8 +1,8 @@
 # LabAPI plugins
 
 Runs LabAPI plugins on SLRusted. Plugins find stand-in assemblies in place of the game's and LabAPI's:
-our own code under the original names, which does the work through SLForge. Only a small part of the
-game is there so far, so simple plugins run and most others do not.
+our own code under the original names, which does the work through SLForge. Most of LabAPI's `Player`, `Server`,
+`Map` and items is there, and about half of its events. Much of the game behind it is not, so some plugins do not run.
 
 ## Use
 
@@ -31,7 +31,9 @@ it reaches one of these.
 - `Player`: identity, role, health, position, zone, faction, spectators, console messages, hints, hitmarkers. `SetRole`.
 - `Player`: room, Do Not Track, Remote Admin access. Read only.
 - `Player`: adding, removing and dropping items, ammo, disarming, scale, god mode, damage with a reason.
-- `Player`: effects and stamina. An effect's remaining time can be set and extended but not read.
+- `Player`: effects with their remaining time, and stamina.
+- `Player`: display name, custom info, AHP, Hume Shield, gravity, velocity, mutes, candies, throwing items, `CustomDataStore`.
+- `Server` and `Round`: friendly fire, bans and kicks, restarts, the lobby and round lock, and what the round counts.
 - Firearms, held or not: attachments by code and name, ammo in the magazine and the chamber, cocking, the
   bolt, the magazine, the flashlight. Reloading and unloading the one in hand. The chamber, cocking, the
   bolt and the magazine can only be set for automatic firearms.
@@ -42,11 +44,14 @@ it reaches one of these.
   a pickup, its room, destroying it, creating one in another size, and its `Rigidbody`: speed, spin and pushes with `Impulse` or `VelocityChange`.
 - `Ragdoll`: the list, role, name, place and damage, spawning and destroying. One cannot be moved, frozen or changed.
   `SpawnedRagdoll` comes on the next frame; `SpawningRagdoll` is missing. The damage handler of a ragdoll can be given to a new one.
-- Candies of an SCP-330 bag and the energy of a Micro-HID. Both can only be set.
+- Candies of an SCP-330 bag and the energy of a Micro-HID.
 - Doors: position, opening, `AdminCommand` and `Isolation` locks, and finding them by name tag, room or the `DoorName`
   of a gate or escape door. Not every map has every name. `Base` is a `BreakableDoor`, `PryableDoor`, `CheckpointDoor` or `ElevatorDoor`.
-- Lockers, elevators and the warhead: state, opening, sending, starting and stopping. A locker is known once a ray has met it
-  or a player has used it.
+- Lockers, elevators and the warhead: state, opening, sending, starting and stopping.
+- `Map`: rooms with their doors, neighbours and `FindPath`, lights, generators, Tesla gates, cameras, hazards, decontamination
+  and random places. A Tesla gate that a plugin triggers fires at once, without its warning.
+- Toys: primitives, lights, texts, interactables, cameras, waypoints, targets, capybaras and speakers, which play nothing.
+  They follow the Unity object they are put under and go away with it.
 - `Map.TurnOffLights`, new pickups, live frag and flash grenades, SCP-173's puddle, an open SCP-244,
   explosions. `Physics.Raycast` meets the map, pickups and grenades, never players. `RaycastHit.transform` has the object
   that was met and what it belongs to (door, locker, elevator panel, warhead panel), without the objects in between.
@@ -70,8 +75,7 @@ it reaches one of these.
   a player got it is not shown to them, as in the game.
 - DisplayKit canvases for everybody (`Spawn()`), shown and hidden per player. The server has no hidden screens:
   showing one opens it anew.
-- The four respawn waves with their time, tokens and influence, to read only. `IsPaused` only knows of missing
-  tokens, not of the short pause after another wave.
+- The four respawn waves with their time, tokens and influence.
 - Server-specific settings of all eight kinds: they are sent to players, changed later with the `Send…Update` methods,
   and the answers arrive through `ServerOnSettingValueReceived`. The client of 15.0 public beta 2 does not show them
   yet, so there a player never answers and `GetSettingOfUser` returns an empty setting, as in the game.
@@ -96,9 +100,13 @@ on the next frame. A pickup in another size still
 falls like one of the usual size.
 
 A role change after a death can be neither refused nor changed. `WaveRespawning` does not tell the
-players. A refused wave is spent, as in the game. `Tesla` only has a position and `Elevator` nothing.
+players. A refused wave is spent, as in the game.
 `InteractedDoor` and `InteractedLocker` only come when something moved. `RoomChanged` and `ZoneChanged`
 are looked for ten times a second.
+
+The server does not raise these, so the bridge looks for what has changed. They come a few frames late: `HumeShieldBroken`,
+`ChangedNickname`, `EnteredHazard`, `LeftHazard`, `PickupCreated`, `PickupDestroyed`, `DoorLockChanged`, `ElevatorSequenceChanged`,
+`ModifiedFactionInfluence`, `WaveTeamSelected`, and what changes in SCP-049, 049-2, 079, 096 and 106.
 
 Every other event comes after the fact.
 
@@ -120,7 +128,7 @@ Every other event comes after the fact.
 - `PreAuthenticated` comes with the join, not before it. `ValidatedVisibility` is asked ten times a second;
   who is not visible looks like a spectator to that player, but is still heard.
 
-Not yet: the other events, such as toys, voice messages, a firearm's other modules, the Server-specific tab.
+Not yet: the other events, such as voice messages, bans by address, commands and objectives, a firearm's other modules, the Server-specific tab.
 `ReceivingVoiceMessage` and `NetworkServer.OnErrorEvent` can be subscribed to but never come, which the console
 says at start.
 

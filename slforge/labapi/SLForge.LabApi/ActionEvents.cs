@@ -239,7 +239,7 @@ internal static class ActionEvents
     private static bool JudgeGenerator(Player player, QuestionSubject subject)
     {
         GeneratorBase machine = new(subject.NetId, default);
-        Generator generator = new(machine);
+        Generator generator = Generator.Get(machine)!;
         GeneratorColliderId part = (GeneratorColliderId)subject.OldItemType;
         if (HarmonyPatches.IsPatched("GeneratorBase.ServerInteract")
             && !ServerCall.Runs(nameof(machine.ServerInteract), () => machine.ServerInteract(player.ReferenceHub, (byte)part)))
@@ -335,7 +335,7 @@ internal static class ActionEvents
             case DecisionActions.Scp049Call:
                 return Ask(Scp049Events.UsingDoctorsCall, new(player), Scp049Events.UsedDoctorsCall, () => new(player));
             case DecisionActions.Scp079Camera:
-                Camera camera = new(at, room);
+                Camera camera = Camera.At(at, room);
                 return Ask(Scp079Events.ChangingCamera, new(player, camera), Scp079Events.ChangedCamera, () => new(player, camera));
             case DecisionActions.Scp079BlackoutRoom:
                 return Ask(Scp079Events.BlackingOutRoom, new(player, room), Scp079Events.BlackedOutRoom, () => new(player, room));
@@ -345,13 +345,13 @@ internal static class ActionEvents
             case DecisionActions.Scp079Lockdown:
                 return Ask(Scp079Events.LockingDownRoom, new(player, room), Scp079Events.LockedDownRoom, () => new(player, room));
             case DecisionActions.Scp079LockDoor:
-                Door locked = new(DoorVariant.Of(subject.NetId));
+                Door locked = Door.Of(DoorVariant.Of(subject.NetId));
                 return Ask(Scp079Events.LockingDoor, new(player, locked), Scp079Events.LockedDoor, () => new(player, locked));
             case DecisionActions.Scp079UnlockDoor:
-                Door unlocked = new(DoorVariant.Of(subject.NetId));
+                Door unlocked = Door.Of(DoorVariant.Of(subject.NetId));
                 return Ask(Scp079Events.UnlockingDoor, new(player, unlocked), Scp079Events.UnlockedDoor, () => new(player, unlocked));
             case DecisionActions.Scp079Tesla:
-                Tesla tesla = new(at);
+                Tesla tesla = Tesla.At(at);
                 return Ask(Scp079Events.UsingTesla, new(player, tesla), Scp079Events.UsedTesla, () => new(player, tesla));
             case DecisionActions.Scp096Charge:
                 return Ask(Scp096Events.Charging, new(player), Scp096Events.Charged, () => new(player));

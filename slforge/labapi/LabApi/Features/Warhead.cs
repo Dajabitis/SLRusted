@@ -25,6 +25,19 @@ public static class Warhead
     public static bool IsAuthorized =>
         ServerTurn.IsOpen && SdkWarhead.TryReadPanel(out _, out bool isUnlocked) ? _isAuthorized = isUnlocked : _isAuthorized;
 
+    /// <summary>Seconds until it goes off. Setting it changes a countdown that runs.</summary>
+    public static float DetonationTime { get => (float)Now.SecondsRemaining; set => ServerTurn.Do(() => SdkWarhead.TryForceTime(value)); }
+    public static double CooldownTime => ServerTurn.IsOpen && SdkWarhead.TryReadPanel(out float cooldown, out _) ? cooldown : 0;
+    public static bool Exists => ServerTurn.IsOpen && SdkWarhead.TryRead(out _);
+
+    /// <summary>At once.</summary>
+    public static void Detonate() => ServerTurn.Do(() =>
+    {
+        if (!Now.IsInProgress)
+            SdkWarhead.TryStart();
+        SdkWarhead.TryForceTime(0.1f);
+    });
+
     /// <summary>The server announces it as always and names no player.</summary>
     public static void Start(bool isAutomatic = false, bool suppressSubtitles = false, Player? activator = null) =>
         ServerTurn.Do(() => SdkWarhead.TryStart());

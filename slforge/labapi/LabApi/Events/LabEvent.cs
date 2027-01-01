@@ -120,6 +120,8 @@ namespace LabApi.Events.Attributes
 namespace LabApi.Events.Handlers
 {
     using Arguments.PlayerEvents;
+    using Arguments.Scp0492Events;
+    using Arguments.ScpEvents;
     using Arguments.Scp049Events;
     using Arguments.Scp096Events;
     using Arguments.Scp079Events;
@@ -248,6 +250,13 @@ namespace LabApi.Events.Handlers
         public static LabEvent<PlayerMutedEventArgs> Muted = new();
         public static LabEvent<PlayerUnmutingEventArgs> Unmuting = new();
         public static LabEvent<PlayerUnmutedEventArgs> Unmuted = new();
+        public static LabEvent<PlayerAimedWeaponEventArgs> AimedWeapon = new();
+        public static LabEvent<PlayerInteractedToyEventArgs> InteractedToy = new();
+        public static LabEvent<PlayerSearchedToyEventArgs> SearchedToy = new();
+        public static LabEvent<PlayerChangedNicknameEventArgs> ChangedNickname = new();
+        public static LabEvent<PlayerFlippedCoinEventArgs> FlippedCoin = new();
+        public static LabEvent<PlayerEnteredHazardEventArgs> EnteredHazard = new();
+        public static LabEvent<PlayerLeftHazardEventArgs> LeftHazard = new();
     }
 
     public static class ServerEvents
@@ -266,6 +275,14 @@ namespace LabApi.Events.Handlers
         public static LabEvent<CassiePlayingAnnouncementEventArgs> CassiePlayingAnnouncement = new();
         public static LabEvent<CassiePlayedAnnouncementEventArgs> CassiePlayedAnnouncement = new();
         public static LabEvent LczDecontaminationStarted = new();
+        public static LabEvent<MapGeneratedEventArgs> MapGenerated = new();
+        public static LabEvent<PickupCreatedEventArgs> PickupCreated = new();
+        public static LabEvent<PickupDestroyedEventArgs> PickupDestroyed = new();
+        public static LabEvent<DoorLockChangedEventArgs> DoorLockChanged = new();
+        public static LabEvent<ElevatorSequenceChangedEventArgs> ElevatorSequenceChanged = new();
+        public static LabEvent<ModifiedFactionInfluenceEventArgs> ModifiedFactionInfluence = new();
+        public static LabEvent<WaveTeamSelectedEventArgs> WaveTeamSelected = new();
+        public static LabEvent<CassieQueuedAnnouncementEventArgs> CassieQueuedAnnouncement = new();
     }
 
     public static class Scp096Events
@@ -278,6 +295,7 @@ namespace LabApi.Events.Handlers
         public static LabEvent<Scp096PriedGateEventArgs> PriedGate = new();
         public static LabEvent<Scp096TryingNotToCryEventArgs> TryingNotToCry = new();
         public static LabEvent<Scp096TriedNotToCryEventArgs> TriedNotToCry = new();
+        public static LabEvent<Scp096ChangedStateEventArgs> ChangedState = new();
     }
 
     public static class Scp914Events
@@ -286,6 +304,8 @@ namespace LabApi.Events.Handlers
         public static LabEvent<Scp914KnobChangedEventArgs> KnobChanged = new();
         public static LabEvent<Scp914ActivatingEventArgs> Activating = new();
         public static LabEvent<Scp914KnobChangingEventArgs> KnobChanging = new();
+        public static LabEvent<Scp914ProcessedPickupEventArgs> ProcessedPickup = new();
+        public static LabEvent<Scp914ProcessedInventoryItemEventArgs> ProcessedInventoryItem = new();
     }
 
     public static class Scp049Events
@@ -297,6 +317,8 @@ namespace LabApi.Events.Handlers
         public static LabEvent<Scp049UsedSenseEventArgs> UsedSense = new();
         public static LabEvent<Scp049UsingDoctorsCallEventArgs> UsingDoctorsCall = new();
         public static LabEvent<Scp049UsedDoctorsCallEventArgs> UsedDoctorsCall = new();
+        public static LabEvent<Scp049SenseLostTargetEventArgs> SenseLostTarget = new();
+        public static LabEvent<Scp049SenseKilledTargetEventArgs> SenseKilledTarget = new();
     }
 
     public static class WarheadEvents
@@ -324,6 +346,9 @@ namespace LabApi.Events.Handlers
         public static LabEvent<Scp079UnlockedDoorEventArgs> UnlockedDoor = new();
         public static LabEvent<Scp079UsingTeslaEventArgs> UsingTesla = new();
         public static LabEvent<Scp079UsedTeslaEventArgs> UsedTesla = new();
+        public static LabEvent<Scp079AuxChangedEventArgs> AuxChanged = new();
+        public static LabEvent<Scp079LeveledUpEventArgs> LeveledUp = new();
+        public static LabEvent<Scp079MapToggledEventArgs> MapToggled = new();
     }
 
     public static class Scp106Events
@@ -334,6 +359,8 @@ namespace LabApi.Events.Handlers
         public static LabEvent<Scp106ChangedStalkModeEventArgs> ChangedStalkMode = new();
         public static LabEvent<Scp106UsingHunterAtlasEventArgs> UsingHunterAtlas = new();
         public static LabEvent<Scp106UsedHunterAtlasEventArgs> UsedHunterAtlas = new();
+        public static LabEvent<Scp106ChangedVigorEventArgs> ChangedVigor = new();
+        public static LabEvent<Scp106ChangedSubmersionStatusEventArgs> ChangedSubmersionStatus = new();
     }
 
     public static class Scp173Events
@@ -370,12 +397,25 @@ namespace LabApi.Events.Handlers
         public static LabEvent<Scp3114StartedDanceEventArgs> Dance = new();
     }
 
+    public static class ScpEvents
+    {
+        public static LabEvent<ScpHumeShieldBrokenEventArgs> HumeShieldBroken = new();
+    }
+
+    public static class Scp0492Events
+    {
+        public static LabEvent<Scp0492StartedConsumingCorpseEventArgs> StartedConsumingCorpse = new();
+        public static LabEvent<Scp0492ConsumedCorpseEventArgs> ConsumedCorpse = new();
+    }
+
     internal static class AllEvents
     {
         public static readonly Type[] Groups =
         [
             typeof(PlayerEvents), typeof(ServerEvents), typeof(WarheadEvents), typeof(Scp049Events), typeof(Scp096Events), typeof(Scp914Events),
             typeof(Scp079Events), typeof(Scp106Events), typeof(Scp173Events), typeof(Scp939Events), typeof(Scp3114Events),
+            typeof(Scp0492Events),
+            typeof(ScpEvents),
         ];
 
         /// <summary>Forgets every handler.</summary>

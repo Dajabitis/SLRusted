@@ -156,6 +156,24 @@ impl TeslaGates {
     pub fn inactive_time(&self, id: u32) -> Option<f32> {
         self.index.get(&id).map(|&i| self.gates[i].1.inactive)
     }
+    /// `TeslaGate.InactiveTime`, for plugins.
+    pub(crate) fn set_inactive_time(
+        &mut self,
+        id: u32,
+        seconds: f32,
+        schema: &Schema,
+        world: &mut World,
+    ) -> bool {
+        let Some(&i) = self.index.get(&id) else {
+            return false;
+        };
+        self.gates[i].1.inactive = seconds.max(0.0);
+        self.sync_inactive_time(id, schema, world);
+        true
+    }
+    pub(crate) fn config(&self, id: u32) -> Option<Config> {
+        self.index.get(&id).map(|&i| self.gates[i].1.config)
+    }
     pub fn is_in_progress(&self, id: u32) -> bool {
         self.index
             .get(&id)

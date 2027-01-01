@@ -23,7 +23,7 @@ namespace LabApi.Features.Wrappers;
 /// A player. The same object stands for the player until they leave, so plugins can keep it as a
 /// key. Use it on the server thread: in events, commands and coroutines.
 /// </summary>
-public class Player
+public partial class Player
 {
     /// <summary>By net id, which the game does not use again.</summary>
     private static readonly Dictionary<uint, Player> Known = [];
@@ -180,7 +180,6 @@ public class Player
         }
     }
 
-    public string DisplayName => Nickname;
     public string LogName => IsHost ? "SERVER CONSOLE" : $"{Nickname} ({UserId})";
 
     public string UserId
@@ -473,38 +472,4 @@ public class Player
     public void Heal(float amount) => ServerTurn.Do(() => _player.TryHeal(amount));
 
     public override string ToString() => $"[Player: {LogName}]";
-}
-
-public static class Round
-{
-    private static sdk::SLForge.SDK.World.RoundSnapshot _state;
-
-    // While the server cannot be asked, as of the last frame.
-    internal static sdk::SLForge.SDK.World.RoundSnapshot State =>
-        ServerTurn.IsOpen ? _state = sdk::SLForge.SDK.World.Round.State : _state;
-
-    public static bool IsRoundStarted => State.IsStarted;
-    public static bool IsRoundEnded => IsRoundStarted && State.IsSummaryActive;
-    public static bool IsRoundInProgress => IsRoundStarted && !IsRoundEnded;
-    public static TimeSpan Duration => TimeSpan.FromSeconds(State.ElapsedSeconds ?? 0);
-}
-
-public static class Server
-{
-    public static ushort Port { get; internal set; }
-
-    /// <summary>As in <c>config_gameplay.txt</c>. Plugins cannot change it here.</summary>
-    public static int MaxPlayers => sdk::SLForge.SDK.World.Server.MaxPlayers;
-
-    /// <summary>Frames a second of the plugins, 60 at most. The server itself may do more.</summary>
-    public static double Tps => Time.smoothDeltaTime > 0 ? Math.Round(1 / Time.smoothDeltaTime) : 0;
-
-    /// <summary>As <see cref="ServerConsole.EnterCommand"/>.</summary>
-    public static string RunCommand(string command, CommandSender? sender = null) => ServerConsole.EnterCommand(command, sender);
-
-    public static void SendBroadcast(string message, ushort duration, Broadcast.BroadcastFlags type = Broadcast.BroadcastFlags.Normal, bool shouldClearPrevious = false)
-    {
-        if (!string.IsNullOrWhiteSpace(message))
-            ServerTurn.Do(() => sdk::SLForge.SDK.World.Broadcasts.TrySend(message, duration, (sdk::SLForge.SDK.World.BroadcastFlags)type));
-    }
 }

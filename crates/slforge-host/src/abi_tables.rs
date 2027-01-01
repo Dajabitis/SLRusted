@@ -180,6 +180,7 @@ game_tables! {
         pub throwable_change: unsafe extern "C" fn(*mut (), u32, i32, Handle, *const f32) -> i32,
         pub grenade_throw: unsafe extern "C" fn(*mut (), Handle, i32, *const f32, *mut u32) -> i32,
         pub player_camera: unsafe extern "C" fn(*mut (), Handle, *mut f32) -> i32,
+        pub world_request: unsafe extern "C" fn(*mut (), Handle, *const u8, i32, *mut u8, i32, *mut i32) -> i32,
     }
     WorldApiV1 {
         pub attachments: unsafe extern "C" fn(*mut (), Handle, u32, u64, u32, *mut u32) -> i32,

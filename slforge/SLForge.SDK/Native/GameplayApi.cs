@@ -1027,6 +1027,27 @@ public static unsafe partial class SlForgeGame
         return status == 0 && count > 0 && count <= reply.Length ? System.Text.Encoding.UTF8.GetString(reply, 0, count) : null;
     }
 
+    /// <summary>"+" and JSON, or "-" and what is wrong. Null while the game cannot be used or when the player is gone.</summary>
+    internal static string? WorldRequest(EntityHandle h, string request)
+    {
+        EnsureGameplayApi();
+        byte[] bytes = GameText.Encode(request, 64 * 1024, nameof(request));
+        const int tooSmall = 4, mostBytes = 16 * 1024 * 1024;
+        byte[] reply = new byte[16 * 1024];
+        int count = 0, status;
+        fixed (byte* p = bytes)
+        {
+            fixed (byte* r = reply) status = gameplayApi.WorldRequest(Api.Ctx, h, p, bytes.Length, r, reply.Length, &count);
+            // Only questions get long replies, so asking again changes nothing twice.
+            if (status == tooSmall && count is > 0 and <= mostBytes)
+            {
+                reply = new byte[count];
+                fixed (byte* r = reply) status = gameplayApi.WorldRequest(Api.Ctx, h, p, bytes.Length, r, reply.Length, &count);
+            }
+        }
+        return status == 0 && count > 0 && count <= reply.Length ? System.Text.Encoding.UTF8.GetString(reply, 0, count) : null;
+    }
+
     internal static bool ServerCommand(string line)
     {
         EnsureGameplayApi();

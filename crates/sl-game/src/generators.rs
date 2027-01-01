@@ -81,6 +81,19 @@ impl Generator {
     }
 }
 
+/// What plugins read of a generator.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PluginState {
+    pub is_unlocked: bool,
+    pub is_open: bool,
+    pub is_activating: bool,
+    pub is_engaged: bool,
+    pub permissions: u16,
+    pub activation_time: f32,
+    pub deactivation_time: f32,
+    pub remaining: f32,
+}
+
 #[derive(Default)]
 pub struct Generators {
     entries: HashMap<u32, Generator>,
@@ -644,6 +657,88 @@ impl Generators {
         newly_engaged
     }
 
+    /// What plugins read of every generator, by net id.
+    pub(crate) fn plugin_states(&self) -> impl Iterator<Item = (u32, PluginState)> + '_ {
+        self.entries.iter().map(|(&net_id, g)| {
+            let state = PluginState {
+                is_unlocked: g.flags & UNLOCKED != 0,
+                is_open: g.flags & OPEN != 0,
+                is_activating: g.flags & ACTIVATING != 0,
+                is_engaged: g.flags & ENGAGED != 0,
+                permissions: g.required_permission,
+                activation_time: g.total_activation,
+                deactivation_time: g.total_deactivation,
+                remaining: g.total_activation - g.progress,
+            };
+            (net_id, state)
+        })
+    }
+
+    /// Changes one property for a plugin. False for an unknown generator or property.
+    pub(crate) fn plugin_change(
+        &mut self,
+        net_id: u32,
+        field: &str,
+        value: f32,
+        world: &mut World,
+        now: f64,
+    ) -> bool {
+        let Some(g) = self.entries.get_mut(&net_id) else {
+            return false;
+        };
+        let is_on = value != 0.0;
+        let flag = match field {
+            "unlocked" => UNLOCKED,
+            "open" => OPEN,
+            "activating" => {
+                g.activation_started = is_on.then_some(now);
+                ACTIVATING
+            }
+            "engaged" => {
+                // Written for the clients only: the next update takes it over and tells of it,
+                // as with a generator that ran to its end.
+                let flags = if is_on {
+                    g.flags | ENGAGED
+                } else {
+                    g.flags & !ENGAGED
+                };
+                let Some(object) = world.get_mut(net_id) else {
+                    return false;
+                };
+                let vars = &mut object.components[g.component].state_mut().sync_vars;
+                vars.set(g.flags_index, vec![flags]);
+                return true;
+            }
+            "remaining" => {
+                g.progress = (g.total_activation - value).clamp(0.0, g.total_activation);
+                g.sync_time = (g.total_activation - g.progress).floor() as i16;
+                Self::sync(g, world, net_id);
+                return true;
+            }
+            "permissions" => {
+                g.required_permission = value.clamp(0.0, f32::from(u16::MAX)) as u16;
+                return true;
+            }
+            "activation_time" if value > 0.0 => {
+                g.total_activation = value;
+                g.progress = g.progress.min(value);
+                return true;
+            }
+            "deactivation_time" if value > 0.0 => {
+                g.total_deactivation = value;
+                return true;
+            }
+            _ => return false,
+        };
+        if is_on {
+            g.flags |= flag;
+        } else {
+            g.flags &= !flag;
+        }
+        Self::sync(g, world, net_id);
+        true
+    }
+
     /// Forget recorded activators for a departed connection, so a later engagement
     /// completion cannot attribute the activation to a reused connection id.
     pub fn clear_activator(&mut self, conn: ConnectionId) {
@@ -741,6 +836,27 @@ mod tests {
         generators.entries.insert(7, generator(0, 50.0));
         generators.update_with_simulation(&mut world, 2.0, 0.01);
         assert!((generators.entries[&7].progress - 49.99).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_plugin_opens_and_engages_a_generator() {
+        let (mut world, id) = world_generator(0, 100);
+        let mut generators = Generators::default();
+        generators.entries.insert(id, generator(0, 0.0));
+        let mut change = |generators: &mut Generators, field: &str, value: f32| {
+            generators.plugin_change(id, field, value, &mut world, 1.0)
+        };
+        assert!(change(&mut generators, "open", 1.0) && change(&mut generators, "remaining", 40.0));
+        assert!(!change(&mut generators, "nonsense", 1.0));
+        let (_, state) = generators.plugin_states().next().unwrap();
+        assert!(state.is_open && !state.is_engaged && state.remaining == 40.0);
+
+        // The next update takes it over and tells of it once.
+        assert!(change(&mut generators, "engaged", 1.0));
+        assert_eq!(generators.update(&mut world, 2.0).len(), 1);
+        assert_eq!(generators.update(&mut world, 3.0).len(), 0);
+        assert!(generators.plugin_states().next().unwrap().1.is_engaged);
+        assert!(!generators.plugin_change(id + 1, "open", 1.0, &mut world, 1.0));
     }
 
     /// An idle generator skips activation/retraction math while keeping its wall-clock

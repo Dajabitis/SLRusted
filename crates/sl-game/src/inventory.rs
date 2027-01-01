@@ -1092,6 +1092,8 @@ pub struct Inventories {
     depleted_world_radios: Vec<u16>,
     lights: HashMap<u16, bool>,
     coin_flips: HashMap<u16, f64>,
+    /// Whether the last flip of a coin came up tails.
+    coin_tails: HashMap<u16, bool>,
     dirty_capacity: std::collections::HashSet<ConnectionId>,
     armor_sent: HashMap<ConnectionId, Vec<u8>>,
     use_locks: HashMap<u16, bool>,
@@ -1201,6 +1203,7 @@ impl Inventories {
             depleted_world_radios: Vec::new(),
             lights: HashMap::new(),
             coin_flips: HashMap::new(),
+            coin_tails: HashMap::new(),
             dirty_capacity: Default::default(),
             armor_sent: Default::default(),
             use_locks: Default::default(),
@@ -2447,6 +2450,29 @@ impl Inventories {
         true
     }
 
+    /// What plugins read of an item in an inventory, besides its kind.
+    pub(crate) fn plugin_item(&self, conn: ConnectionId, serial: u16) -> Option<serde_json::Value> {
+        let kind = self.item_by_serial(conn, serial)?;
+        let micro = self.microhids.instances.get(&serial);
+        let candies = self.candy_bags.get(&serial);
+        Some(serde_json::json!({
+            "candies": candies.map(|list| list.iter().map(|candy| *candy as u8).collect::<Vec<_>>()),
+            "energy": micro.map(|micro| micro.energy),
+            "broken": micro.is_some_and(|micro| micro.broken),
+            "phase": micro.map(|micro| micro.phase),
+            "mode": micro.map(|micro| micro.mode),
+            "windup": micro.map(|micro| micro.windup),
+            "emitting": self.lights.get(&serial),
+            "tails": self.coin_tails.get(&serial),
+            "permissions": self.item_permissions(serial, kind, None),
+            "worn": match kind {
+                item::SCP1344 => self.scp1344_wearers.contains(&conn),
+                item::SCP268 => self.scp268_wearers.contains(&conn),
+                _ => false,
+            },
+        }))
+    }
+
     pub(crate) fn take_candies(&mut self, serial: u16) -> Vec<Candy> {
         self.candy_bags.remove(&serial).unwrap_or_default()
     }
@@ -3394,13 +3420,15 @@ impl Inventories {
             }
             if self.coin_is_ready(serial, now) {
                 self.coin_flips.insert(serial, now);
+                let is_tails = rand::random::<bool>();
+                self.coin_tails.insert(serial, is_tails);
                 self.push_effects(
                     conn,
                     serial,
                     item_type,
                     vec![Effect::Rpc {
                         to: crate::firearms::To::All,
-                        payload: vec![rand::random::<bool>() as u8],
+                        payload: vec![u8::from(is_tails)],
                     }],
                 );
             }

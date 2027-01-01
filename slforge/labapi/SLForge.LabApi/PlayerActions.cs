@@ -281,7 +281,7 @@ internal sealed class PlayerActions
                 return Raise(PlayerEvents.InteractingScp330,
                     new PlayerInteractingScp330EventArgs(player, subject.Serial, (CandyKindID)subject.Detail)).IsAllowed;
             case DecisionKinds.Tesla:
-                Tesla gate = new(At(subject));
+                Tesla gate = Tesla.At(At(subject));
                 return Told(Raise(PlayerEvents.TriggeringTesla, new PlayerTriggeringTeslaEventArgs(player, gate)).IsAllowed,
                     PlayerEvents.TriggeredTesla, () => new(player, gate));
             case DecisionKinds.Pocket:
@@ -379,11 +379,11 @@ internal sealed class PlayerActions
         IAccessEvent access = pending.Kind switch
         {
             DecisionKinds.Door => Raise(PlayerEvents.InteractingDoor, new(player,
-                new Door(DoorVariant.Of(pending.TargetNetId, policy, pending.IsOpen)), pending.CanOpen)),
+                Door.Of(DoorVariant.Of(pending.TargetNetId, policy, pending.IsOpen)), pending.CanOpen)),
             DecisionKinds.Locker => Raise(PlayerEvents.InteractingLocker, new(player,
                 Locker.Of(pending.TargetNetId, pending.IsScpPedestal), new LockerChamber(new(policy, pending.IsOpen), pending.ColliderId), pending.CanOpen)),
             DecisionKinds.Generator => Raise(PlayerEvents.UnlockingGenerator, new(player,
-                new Generator(new GeneratorBase(pending.TargetNetId, policy)), pending.CanOpen)),
+                Generator.Of(pending.TargetNetId), pending.CanOpen)),
             _ => Raise(PlayerEvents.UnlockingWarheadButton, new PlayerUnlockingWarheadButtonEventArgs(player, pending.CanOpen)),
         };
         // Refusing what the player may do drops it; what they may not do is refused by the game.

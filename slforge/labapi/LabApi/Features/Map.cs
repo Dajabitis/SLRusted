@@ -15,47 +15,7 @@ using SdkRoom = sdk::SLForge.SDK.World.Room;
 
 namespace LabApi.Features.Wrappers;
 
-public static class Map
-{
-    public static IReadOnlyCollection<Room> Rooms => [.. SdkMap.Rooms.Select(Room.Of)];
-
-    public static void TurnOffLights(float duration)
-    {
-        foreach (SdkRoom room in SdkMap.Rooms)
-            if (room.HasLight)
-                room.TryBlackout(duration, out _);
-    }
-
-    public static void TurnOffLights(float duration, FacilityZone zone)
-    {
-        foreach (SdkRoom room in SdkMap.Rooms)
-            if (room.HasLight && room.ZoneId == (int)zone)
-                room.TryBlackout(duration, out _);
-    }
-}
-
-public class Generator
-{
-    internal Generator(GeneratorBase generator) => Base = generator;
-    public GeneratorBase Base { get; }
-}
-
-/// <summary>Only what an event is about; the bridge knows no list of them.</summary>
-public class Tesla
-{
-    internal Tesla(Vector3 position) => Position = position;
-    public Vector3 Position { get; }
-}
-
-/// <summary>Only what an event is about; the bridge knows no list of them.</summary>
-public class Camera
-{
-    internal Camera(Vector3 position, Room? room) => (Position, Room) = (position, room);
-    public Vector3 Position { get; }
-    public Room? Room { get; }
-}
-
-public class Elevator
+public partial class Elevator
 {
     /// <summary>One that events do not tell more about.</summary>
     internal Elevator() : this(new UsedElevator()) { }
@@ -80,7 +40,7 @@ public class Elevator
     public override int GetHashCode() => Base.GetHashCode();
 }
 
-public abstract class RespawnWave
+public abstract partial class RespawnWave
 {
     private protected RespawnWave(TimeBasedWave wave) => Base = wave;
 
@@ -96,13 +56,13 @@ public abstract class RespawnWave
     public Faction Faction => Base.TargetFaction;
 
     /// <summary>Seconds. Below 0 while the wave is on its way.</summary>
-    public float TimeLeft => Base.Timer.TimeLeft;
-    public int RespawnTokens => Base.Timer.State.Tokens;
-    public float Influence => Base.Timer.State.Influence;
-    public bool IsForcefullyPaused => Base.Timer.IsForcefullyPaused;
+    public float TimeLeft { get => Base.Timer.TimeLeft; set => Set("elapsed", Details.Interval - value); }
+    public int RespawnTokens { get => Base.Timer.State.Tokens; set => Set("tokens", value); }
+    public float Influence { get => Base.Timer.State.Influence; set => Set("influence", value); }
+    public bool IsForcefullyPaused { get => Base.Timer.IsForcefullyPaused; set => Set("paused", value ? 1 : 0); }
 }
 
-public class MtfWave : RespawnWave
+public partial class MtfWave : RespawnWave
 {
     internal MtfWave(NtfSpawnWave wave) : base(wave) => Base = wave;
     public new NtfSpawnWave Base { get; }
@@ -139,9 +99,11 @@ public static class RespawnWaves
         : new RespawnWave[] { PrimaryMtfWave, PrimaryChaosWave, MiniMtfWave, MiniChaosWave }.FirstOrDefault(wave => wave.Base == baseWave);
 }
 
-public class Room
+public partial class Room
 {
     private static readonly Dictionary<(ulong World, uint Index), Room> Known = [];
+    private static readonly Dictionary<int, Room> ByIndex = [];
+    private static int _rememberedAt = -1;
 
     private readonly SdkRoom _room;
 
@@ -162,29 +124,38 @@ public class Room
             return known;
         // A new map replaces the rooms of the old one.
         if (Known.Keys.Any(key => key.World != room.WorldId))
-            Known.Clear();
-        return Known[(room.WorldId, room.Index)] = new Room(room);
+            ForgetAll();
+        return Known[(room.WorldId, room.Index)] = ByIndex[(int)room.Index] = new Room(room);
     }
 
     /// <summary>While the server waits for an answer, only the rooms from the last <see cref="Remember"/> are known.</summary>
     internal static Room? At(int index)
     {
-        if (ServerTurn.IsOpen)
+        // Once a frame: events ask for the rooms of many things.
+        if (ServerTurn.IsOpen && _rememberedAt != ServerTurn.Frame)
             Remember();
-        return Known.FirstOrDefault(known => known.Key.Index == index).Value;
+        return ByIndex.GetValueOrDefault(index);
     }
 
     internal static void Remember()
     {
         foreach (SdkRoom room in SdkMap.Rooms)
             Of(room);
+        _rememberedAt = ServerTurn.Frame;
     }
 
-    internal static void ForgetAll() => Known.Clear();
+    internal static void ForgetAll()
+    {
+        Known.Clear();
+        ByIndex.Clear();
+        _rememberedAt = -1;
+    }
+
+    private int Index => (int)_room.Index;
 
     public RoomName Name => (RoomName)_room.RoomNameId;
     public FacilityZone Zone => (FacilityZone)_room.ZoneId;
-    public IEnumerable<Door> Doors => _room.TryGetDoors(out var doors) ? doors.Select(door => new Door(door)) : [];
+    public IEnumerable<Door> Doors => Door.List.Where(door => DoorPlace.RoomsOf(door.Base.netId).Contains(Index));
     public Vector3 Position => new(_room.Position.X, _room.Position.Y, _room.Position.Z);
 
     public Quaternion Rotation { get; }

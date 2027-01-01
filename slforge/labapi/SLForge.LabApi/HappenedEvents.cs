@@ -26,6 +26,7 @@ internal sealed class HappenedEvents(IPluginEvents events, Action<Action> post)
         Weapons();
         Facility();
         Others();
+        Announcements();
     }
 
     private void Items()
@@ -42,6 +43,11 @@ internal sealed class HappenedEvents(IPluginEvents events, Action<Action> post)
         {
             if (found.Source == ItemPickupSource.Search && ItemOf<Item>(player, (int)found.ItemType, found.Serial) is { } item)
                 PlayerEvents.PickedUpItem.Invoke(new(player, item));
+        }));
+        events.Inventory.FlippedCoin(flip => Tell(flip.PlayerNetId, player =>
+        {
+            if (player.CurrentItem is CoinItem { LastFlipResult: { } isHeads } coin)
+                PlayerEvents.FlippedCoin.Invoke(new(player, coin, !isHeads));
         }));
         events.Inventory.ItemUseCancelled(use => Tell(use.NetId, player =>
         {
@@ -69,6 +75,11 @@ internal sealed class HappenedEvents(IPluginEvents events, Action<Action> post)
             if (ItemOf<FirearmItem>(player, (int)shot.ItemType, shot.Serial) is { } weapon)
                 PlayerEvents.DryFiredWeapon.Invoke(new(player, weapon));
         }));
+        events.Firearm.FirearmAdsChanged(aim => Tell(aim.Player.NetId, player =>
+        {
+            if (ItemOf<FirearmItem>(player, aim.ItemType, aim.Serial) is { } weapon)
+                PlayerEvents.AimedWeapon.Invoke(new(player, weapon, aim.Aimed));
+        }));
         events.Firearm.ReloadCompleted(reload => Tell(reload.NetId, player =>
         {
             if (ItemOf<FirearmItem>(player, (int)reload.ItemType, reload.Serial) is not { } weapon)
@@ -83,7 +94,7 @@ internal sealed class HappenedEvents(IPluginEvents events, Action<Action> post)
     private void Facility()
     {
         events.Facility.DoorInteracted(use => Tell(use.NetId, player =>
-            PlayerEvents.InteractedDoor.Invoke(new(player, new Door(DoorVariant.Of(use.DoorNetId, isOpen: use.Opened)), true))));
+            PlayerEvents.InteractedDoor.Invoke(new(player, Door.Of(DoorVariant.Of(use.DoorNetId, isOpen: use.Opened)), true))));
         events.Facility.ElevatorUsed(use => Tell(use.NetId, player => PlayerEvents.InteractedElevator.Invoke(new(player, new Elevator()))));
         events.Facility.LockerToggled(use => Tell(use.NetId, player =>
         {
@@ -108,6 +119,21 @@ internal sealed class HappenedEvents(IPluginEvents events, Action<Action> post)
         events.Facility.GeneratorEngaged(done => post(() => ServerEvents.GeneratorActivated.Invoke(new(GeneratorOf(done.GeneratorNetId)))));
         events.Facility.WarheadPanelUnlocked(use => Tell(use.NetId, player => PlayerEvents.UnlockedWarheadButton.Invoke(new(player))));
         events.Facility.WarheadLeverToggled(use => Tell(use.NetId, player => PlayerEvents.InteractedWarheadLever.Invoke(new(player, use.Enabled))));
+        events.Facility.AdminToyInteracted(use => Tell(use.NetId, player =>
+        {
+            if (!use.Permitted || AdminToy.Find(use.ToyNetId) is not InteractableToy toy)
+                return;
+            if (toy.InteractionDuration > 0)
+            {
+                PlayerEvents.SearchedToy.Invoke(new(player, toy));
+                toy.Searched(player);
+            }
+            else
+            {
+                PlayerEvents.InteractedToy.Invoke(new(player, toy));
+                toy.Used(player);
+            }
+        }));
         events.Facility.DecontaminationPhaseChanged(change => post(() => ServerEvents.LczDecontaminationAnnounced.Invoke(new(change.PhaseIndex))));
     }
 
@@ -121,12 +147,28 @@ internal sealed class HappenedEvents(IPluginEvents events, Action<Action> post)
         events.Scp.Scp914Activated(use => Tell(use.NetId, player => Scp914Events.Activated.Invoke(new((Scp914KnobSetting)use.Setting, player))));
         events.Scp.Scp914KnobChanged(use => Tell(use.NetId, player =>
             Scp914Events.KnobChanged.Invoke(new((Scp914KnobSetting)use.Previous, (Scp914KnobSetting)use.Current, player))));
+        events.Scp.Scp914ItemOutcome(done => post(() =>
+        {
+            ItemType old = (ItemType)done.Source.ItemType;
+            Scp914KnobSetting setting = (Scp914KnobSetting)done.Setting;
+            if (done.Source.Kind == Scp914ItemSourceKind.WorldPickup && done.Outputs.Count == 0)
+                Scp914Events.ProcessedPickup.Invoke(new(old, default, setting, null));
+            foreach (Scp914ItemOutput made in done.Outputs)
+                if (made.Kind == Scp914ItemOutputKind.WorldPickup && made.NetId is { } netId)
+                    Scp914Events.ProcessedPickup.Invoke(new(old,
+                        made.Position is { } at ? new(at.X, at.Y, at.Z) : default, setting, Pickup.At(netId)));
+                else if (made.Kind == Scp914ItemOutputKind.InventoryItem && Item.List.FirstOrDefault(item => item.Serial == made.Serial) is { CurrentOwner: { } owner } item)
+                    Scp914Events.ProcessedInventoryItem.Invoke(new(old, item, setting, owner));
+        }));
         events.Scp.Scp049ResurrectionCompleted(revival => Tell(revival.Doctor.NetId, doctor =>
         {
             if (Player.Find(revival.Revived.NetId) is { } revived)
                 Scp049Events.ResurrectedBody.Invoke(new(revived, doctor));
         }));
     }
+
+    private void Announcements() => events.Communication.CassieAnnouncementQueued(queued => post(() =>
+        ServerEvents.CassieQueuedAnnouncement.Invoke(new(global::Cassie.CassieAnnouncement.Of(queued.Content, -1)))));
 
     private void Tell(uint netId, Action<Player> tell) => post(() =>
     {
@@ -136,5 +178,5 @@ internal sealed class HappenedEvents(IPluginEvents events, Action<Action> post)
 
     private static T? ItemOf<T>(Player player, int type, uint serial) where T : Item => PlayerActions.ItemOf(player, type, (ushort)serial) as T;
 
-    private static Generator GeneratorOf(uint netId) => new(new GeneratorBase(netId, default));
+    private static Generator GeneratorOf(uint netId) => Generator.Of(netId);
 }

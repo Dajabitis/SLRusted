@@ -364,11 +364,17 @@ public class FirearmPickup : Pickup
 public class AmmoPickup : Pickup
 {
     internal AmmoPickup(ItemType type, ushort serial, Vector3 position, ItemPickupBase pickup) : base(type, serial, position, pickup) { }
+    /// <summary>What a plugin has set counts until the server has it.</summary>
+    private (ushort Ammo, int Frame)? _set;
 
     public ushort Ammo
     {
-        get => SavedAmmo;
-        set => Change(pickup => pickup.TrySetAmmo(value));
+        get => _set is { } set && (set.Frame == ServerTurn.Frame || Base.netId == 0) ? set.Ammo : SavedAmmo;
+        set
+        {
+            _set = (value, ServerTurn.Frame);
+            Change(pickup => pickup.TrySetAmmo(value));
+        }
     }
 }
 
@@ -452,18 +458,4 @@ public class TimedGrenadeProjectile : Projectile
         owner is not null && SdkMap.TrySpawnGrenade((SdkItemType)type, new(pos.x, pos.y, pos.z), owner.Sdk, (float)timeOverride)
             ? new TimedGrenadeProjectile(type, 0, pos, 0)
             : null;
-}
-
-public class Hazard { internal Hazard() { } }
-public class DecayableHazard : Hazard { internal DecayableHazard() { } }
-
-/// <summary>The puddle of SCP-173. It always lies flat and has its own size.</summary>
-public class TantrumHazard : DecayableHazard
-{
-    private TantrumHazard() { }
-
-    public static TantrumHazard? Create(Vector3 position, bool networkSpawn = true) => Create(position, default, Vector3.one, networkSpawn);
-    public static TantrumHazard? Create(Vector3 position, Quaternion rotation, bool networkSpawn = true) => Create(position, rotation, Vector3.one, networkSpawn);
-    public static TantrumHazard? Create(Vector3 position, Quaternion rotation, Vector3 scale, bool networkSpawn = true) =>
-        SdkMap.TrySpawnTantrum(new(position.x, position.y, position.z)) ? new TantrumHazard() : null;
 }

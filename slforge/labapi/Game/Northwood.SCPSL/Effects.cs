@@ -62,7 +62,7 @@ public class Snowed : StatusEffectBase { internal Snowed() { } }
 
 namespace CustomPlayerEffects
 {
-    /// <summary>One effect of one player. The server keeps its state; <c>Duration</c> and <c>TimeLeft</c> are not here.</summary>
+    /// <summary>One effect of one player. The server keeps its state.</summary>
     public abstract class StatusEffectBase : UnityEngine.MonoBehaviour, IEquatable<StatusEffectBase>
     {
         public enum EffectClassification { Technical, Negative, Mixed, Positive }
@@ -79,6 +79,9 @@ namespace CustomPlayerEffects
 
         /// <summary>The intensity last heard of.</summary>
         internal byte Known { get; set; }
+
+        /// <summary>Seconds. 0 for one that lasts, and while the server cannot be asked.</summary>
+        public float TimeLeft => ServerTurn.IsOpen ? GameWorld.Ask<float?>(new { Op = "effect_left", Name = name }, Hub.Player) ?? 0 : 0;
 
         public byte Intensity
         {

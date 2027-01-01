@@ -1,5 +1,11 @@
 # Changelog
 
+## More of LabAPI · unpublished, 2027-01-02
+
+- LabAPI plugins can use far more of `Player`, `Server`, `Round`, `Map`, doors, elevators, generators, Tesla gates, cameras, lockers, items, waves and decontamination, place toys, and keep data per player.
+- 28 more events, such as aiming, flipped coins, used toys, hazards, door locks, created pickups, SCP-914's results, and what changes in SCP-079, 096 and 106.
+- The [README of the bridge](slforge/labapi/README.md) says what works.
+
 ## SCP-939, doors and items from the original's beta · unpublished, 2027-01-01
 
 - **SCP-939:** its focus and lunge move, turn and land as in the game, and its claws hit where they are seen to hit, not through walls. Its lunge ends when a wall is between it and the other players it could hit.
