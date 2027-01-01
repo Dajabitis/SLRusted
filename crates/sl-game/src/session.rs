@@ -354,6 +354,29 @@ mod visualize;
 mod warhead;
 pub mod workstations;
 
+/// Gameplay reads doors throughout the frame, while the owner-only spawn path
+/// needs a scoped mutable map lease for an atomic elevator reset.
+enum DoorAccess<'a> {
+    Read(Option<&'a Doors>),
+    Owner(&'a mut Doors),
+}
+
+impl DoorAccess<'_> {
+    fn read(&self) -> Option<&Doors> {
+        match self {
+            Self::Read(doors) => *doors,
+            Self::Owner(doors) => Some(&**doors),
+        }
+    }
+
+    fn owner(&mut self) -> Option<&mut Doors> {
+        match self {
+            Self::Owner(doors) => Some(&mut **doors),
+            Self::Read(_) => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SessionConfig {
     /// `PlayerAuthenticationManager.OnlineMode`: `CmdSetNick` is ignored while it is set.
@@ -6878,6 +6901,7 @@ impl Session {
         server: &mut MirrorServer,
         ready_clients: &[(ConnectionId, String)],
         now: f64,
+        _owner_doors: Option<&mut Doors>,
     ) -> Vec<Log> {
         if self.summary.as_ref().is_some_and(|s| !s.end.playing()) {
             return Vec::new();
@@ -7203,6 +7227,7 @@ impl Session {
         server: &mut MirrorServer,
         ready_clients: &[(ConnectionId, String)],
         now: f64,
+        _owner_doors: Option<&mut Doors>,
     ) -> usize {
         let mut rng = rand::thread_rng();
         let mut ranked: Vec<_> = ready_clients
@@ -7349,7 +7374,21 @@ impl Session {
         ready_clients: &[(ConnectionId, String)],
         now: f64,
     ) -> usize {
-        let count = self.spawn_wave_now(wave, players, world, server, ready_clients, now);
+        self.force_spawn_wave_with_doors(wave, players, world, server, ready_clients, now, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn force_spawn_wave_with_doors(
+        &mut self,
+        wave: Wave,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        ready_clients: &[(ConnectionId, String)],
+        now: f64,
+        owner_doors: Option<&mut Doors>,
+    ) -> usize {
+        let count = self.spawn_wave_now(wave, players, world, server, ready_clients, now, owner_doors);
         let event = Some(respawn::Event::Spawn(wave));
         for &(conn, _) in ready_clients {
             if server.is_ready(conn) {
@@ -7366,6 +7405,7 @@ impl Session {
         server: &mut MirrorServer,
         ready_clients: &[(ConnectionId, String)],
         now: f64,
+        owner_doors: Option<&mut Doors>,
     ) -> Option<Log> {
         if self.summary.as_ref().is_some_and(|s| !s.end.playing()) {
             return None;
@@ -7394,7 +7434,7 @@ impl Session {
                 Some(format!("{wave:?} reinforcement wave incoming"))
             }
             Some(respawn::Event::Spawn(wave)) => {
-                let count = self.spawn_wave_now(wave, players, world, server, ready_clients, now);
+                let count = self.spawn_wave_now(wave, players, world, server, ready_clients, now, owner_doors);
                 Some(format!(
                     "{wave:?} reinforcement wave spawned {count} players"
                 ))
@@ -7759,6 +7799,44 @@ impl Session {
         server: &mut MirrorServer,
         ready_clients: &[(ConnectionId, String)],
         doors: Option<&Doors>,
+        los: Option<&mut dyn LineOfSightBatch>,
+        now: f64,
+        simulation_now: f64,
+        simulation_dt: f64,
+    ) -> Vec<Log> {
+        self.update_with_door_access(
+            players, world, server, ready_clients, DoorAccess::Read(doors), los, now,
+            simulation_now, simulation_dt,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_owner_with_doors_and_los(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        ready_clients: &[(ConnectionId, String)],
+        doors: &mut Doors,
+        los: Option<&mut dyn LineOfSightBatch>,
+        now: f64,
+        simulation_now: f64,
+        simulation_dt: f64,
+    ) -> Vec<Log> {
+        self.update_with_door_access(
+            players, world, server, ready_clients, DoorAccess::Owner(doors), los, now,
+            simulation_now, simulation_dt,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_with_door_access(
+        &mut self,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        ready_clients: &[(ConnectionId, String)],
+        mut doors: DoorAccess<'_>,
         mut los: Option<&mut dyn LineOfSightBatch>,
         now: f64,
         simulation_now: f64,
@@ -7895,10 +7973,10 @@ impl Session {
             simulation_dt as f32,
         );
         self.update_scp268(players, world, server, now);
-        self.update_candy(players, world, server, now, doors);
+        self.update_candy(players, world, server, now, doors.read());
         self.update_holiday_effects(players, world, server, now, simulation_dt);
         self.update_visor(players, world, server, now);
-        self.update_cold(players, world, server, doors, now, simulation_dt as f32);
+        self.update_cold(players, world, server, doors.read(), now, simulation_dt as f32);
         self.update_dummy_keys(players, now);
         self.update_dummy_role_keys(players, world, server, now);
         #[cfg(feature = "profiling")]
@@ -7932,7 +8010,7 @@ impl Session {
         // Scp106PocketItemManager.Update and PocketDimensionTeleport.OnTriggerEnter /
         // PocketCorroding.OnTick.
         self.update_pocket_item_lifecycle(world, server, now);
-        self.update_pocket_dimension(players, world, server, now, doors);
+        self.update_pocket_dimension(players, world, server, now, doors.read());
         let wall_dt = self
             .last_update
             .map_or(0.0, |previous| (now - previous).max(0.0));
@@ -7943,7 +8021,7 @@ impl Session {
         };
         // Publish this frame's moving colliders to both physics worlds before running pickup
         // contacts, projectile casts, or motors. Door animation has already advanced in the map.
-        if let Some(doors) = doors {
+        if let Some(doors) = doors.read() {
             self.sync_door_physics(world, doors);
         }
         self.lockers.update(simulation_dt as f32);
@@ -8029,7 +8107,7 @@ impl Session {
             now,
             los.as_mut()
                 .map(|executor| &mut **executor as &mut dyn GameplayPreparation),
-            doors,
+            doors.read(),
         );
         self.publish_scp939_footstep_ripples(players, server);
         self.update_hitbox_motion(
@@ -8062,8 +8140,12 @@ impl Session {
             self.update_last_human_target(players, world);
             logs.extend(self.update_abilities(players, world, server, now));
             logs.extend(self.update_scp0492(players, world, server, now, dt));
-            logs.extend(self.update_scp096(players, world, server, now, dt));
-            logs.extend(self.update_scp106(players, world, server, doors, now, dt));
+        }
+        // Stock SCP-096 Update runs every frame. Rage uses Unity's scaled
+        // delta; charge/pry deadlines still use their absolute clock in Context.
+        logs.extend(self.update_scp096(players, world, server, now, motor_dt));
+        if tick {
+            logs.extend(self.update_scp106(players, world, server, doors.read(), now, dt));
         }
         // SCP-939 focus and landing advance on every owner simulation frame.
         // Keep the expensive cloud target collection at its established tick cadence.
@@ -8073,10 +8155,10 @@ impl Session {
         if tick {
             logs.extend(self.update_tantrums(players, world, server, now, dt));
             self.finish_role_effects(players, world);
-            logs.extend(self.update_escapes(players, world, server, ready_clients, now));
+            logs.extend(self.update_escapes(players, world, server, ready_clients, now, doors.owner()));
         }
         self.update_detached_scp939_clouds(players, world, server, now);
-        logs.extend(self.update_scp079(players, world, server, doors, now, simulation_dt as f32));
+        logs.extend(self.update_scp079(players, world, server, doors.read(), now, simulation_dt as f32));
         // `TeslaGateController.FixedUpdate` reads the roles' current positions and special
         // states (SCP-079's camera, SCP-106's sinkhole), which are refreshed above.
         self.update_tesla(players, world, server, now, simulation_dt as f32);
@@ -8089,7 +8171,7 @@ impl Session {
             }
         }
         logs.extend(self.update_round_end(world, server, now));
-        logs.extend(self.update_waves(players, world, server, ready_clients, now));
+        logs.extend(self.update_waves(players, world, server, ready_clients, now, doors.owner()));
         self.tick_chaos_car_arrival(now);
         logs.extend(self.update_deadman(players, world, server, now, simulation_dt));
         logs.extend(self.update_cassie(players, world, server, ready_clients, now));
