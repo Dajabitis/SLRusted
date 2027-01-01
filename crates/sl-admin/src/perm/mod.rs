@@ -2,11 +2,13 @@
 //! Admin and plugins ask the same [`Book`], so both always get the same answer.
 
 mod change;
+mod line;
 mod store;
 
 use std::collections::{BTreeMap, HashSet};
 
 pub use change::{Actor, Change, Failure, Target};
+pub use line::is_line;
 pub use store::{LogLine, LogOf, News, PermStore, StoreError};
 
 /// The rank of every player who has no other one. It has no weight and cannot be removed.
@@ -54,7 +56,8 @@ const MAX_NAME: usize = 32;
 /// Permissions given (`true`) or refused (`false`).
 pub type Entries = BTreeMap<String, bool>;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Rank {
     pub name: String,
     /// The badge in the game; empty shows none.
@@ -69,7 +72,8 @@ pub struct Rank {
     pub parents: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct User {
     /// The nickname when the user was last changed, only to be shown.
     pub nickname: String,
@@ -78,7 +82,8 @@ pub struct User {
 }
 
 /// Every rank and every player who has something of their own.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Book {
     pub ranks: BTreeMap<String, Rank>,
     pub users: BTreeMap<String, User>,

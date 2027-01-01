@@ -6,8 +6,8 @@ use sl_admin::PermStore;
 use sl_admin::logs::{LogType, Module};
 use sl_admin::perm::{
     Actor, Book, Change, DEFAULT_RANK, Entries, Holder, LogOf, MAP_EDITOR, MAP_EDITOR_COMMANDS,
-    RA_ALL, RA_PREFIX, Target, User, describe, map_editor_permission, permission_name, rank_name,
-    user_id,
+    RA_ALL, RA_PREFIX, Target, User, describe, is_line, map_editor_permission, permission_name,
+    rank_name, user_id,
 };
 use sl_admin::permissions::perm as ra;
 
@@ -34,6 +34,7 @@ perm permissions [text]
 perm log [user <id> | group <rank>]
 perm verbose on/off
 perm export <name> | import <name> confirm | reload
+perm export line | import <line> confirm
 <id> is 76561198000000000@steam, 123456789012345678@discord, or the number of a player on the server.
 Remote Admin permissions start with ra., such as ra.Noclip, and ra.* is all of them.";
 
@@ -110,10 +111,15 @@ pub(super) fn command(args: &[&str], sender: &Sender, ctx: &mut Ctx, store: &Per
                 if on { "now" } else { "no longer" }
             ))
         }
+        ["export", "line"] => export_line(ctx, sender, store),
         ["export", name] => match store.export(name) {
             Ok(path) => Ok(format!("Saved to {}", path.display())),
             Err(e) => Err(format!("The backup could not be made: {e}.")),
         },
+        // The line keeps its capital letters.
+        ["import", name, confirm @ ..] if is_line(name) => {
+            import_line(ctx, sender, store, args[1], confirm)
+        }
         ["import", name, confirm @ ..] => import(ctx, sender, store, name, confirm),
         ["reload"] => match store.reload() {
             Ok(()) => Ok("Permissions were read again.".to_owned()),
@@ -313,6 +319,63 @@ fn delete(
         ));
     }
     change(ctx, sender, store, Change::Delete(rank.to_owned()))
+}
+
+/// Longer lines do not fit into what a Linux terminal takes at once.
+const LINE_FOR_TERMINAL: usize = 4_000;
+
+fn export_line(ctx: &mut Ctx, sender: &Sender, store: &PermStore) -> Answer {
+    // It has the ID of every player with a permission, and is too long for the Remote Admin.
+    if actor(ctx, sender)? != Actor::Console {
+        return Err("Only the server console can export a line.".to_owned());
+    }
+    let line = store
+        .book()
+        .to_line()
+        .map_err(|e| format!("The line could not be made: {e}."))?;
+    let long = if line.len() > LINE_FOR_TERMINAL {
+        "\nIt is too long to be pasted into a Linux terminal. There, use perm export <name>."
+    } else {
+        ""
+    };
+    Ok(format!(
+        "All ranks and players, without the log. On the other server type perm import, this line, and confirm. \
+         It has user IDs in it, so do not post it.\n{line}{long}"
+    ))
+}
+
+fn import_line(
+    ctx: &mut Ctx,
+    sender: &Sender,
+    store: &PermStore,
+    line: &str,
+    confirm: &[&str],
+) -> Answer {
+    if actor(ctx, sender)? != Actor::Console {
+        return Err("Only the server console can load a line.".to_owned());
+    }
+    let book = Book::from_line(line)
+        .map_err(|e| format!("The line cannot be used: {e}. Nothing was changed."))?;
+    let holds = format!(
+        "{} rank(s) ({}) and {} player(s)",
+        book.ranks.len(),
+        book.ranks.keys().cloned().collect::<Vec<_>>().join(", "),
+        book.users.len()
+    );
+    if confirm != ["confirm"] {
+        return Err(format!(
+            "The line has {holds}. They replace everything that is here now. To do it, type the same again with confirm at the end."
+        ));
+    }
+    match store.import_line(&Actor::Console, book) {
+        Ok(saved) => Ok(format!(
+            "Loaded {holds}. What was there before is in {}",
+            saved.display()
+        )),
+        Err(e) => Err(format!(
+            "The line could not be loaded: {e}. Nothing was changed."
+        )),
+    }
 }
 
 fn import(

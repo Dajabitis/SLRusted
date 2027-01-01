@@ -1011,6 +1011,45 @@ fn ranks_of_perm_reach_a_player_on_the_server_at_once() {
 }
 
 #[test]
+fn ranks_move_in_one_line() {
+    use sl_game::admin::Sender;
+    with_ranks("line", |ctx| {
+        let console = Sender::Console;
+        perm(ctx, &console, "perm creategroup admin", "Done");
+        let give = format!("perm user {USER} parent set admin");
+        perm(ctx, &console, &give, "Done");
+        let reply = sl_game::admin::execute_command(ctx, &console, "perm export line").unwrap();
+        let line = reply
+            .lines()
+            .find(|line| line.starts_with("perm1:"))
+            .expect("the line stands alone")
+            .to_owned();
+        perm(ctx, &console, "perm deletegroup admin confirm", "Done");
+
+        let import = format!("perm import {line}");
+        perm(ctx, &console, &import, "(admin, default) and 1 player(s)");
+        assert!(
+            ctx.data
+                .perm
+                .as_ref()
+                .unwrap()
+                .book()
+                .rank("admin")
+                .is_none()
+        );
+        let cut = format!("{} confirm", &import[..import.len() - 5]);
+        perm(ctx, &console, &cut, "Nothing was changed");
+        perm(
+            ctx,
+            &console,
+            &format!("{import} confirm"),
+            "Loaded 2 rank(s)",
+        );
+        perm(ctx, &console, &format!("perm user {USER} info"), "admin");
+    });
+}
+
+#[test]
 fn a_player_cannot_reach_up_with_perm_or_setgroup() {
     use sl_admin::permissions::perm as ra;
     use sl_game::admin::Sender;
@@ -1058,6 +1097,11 @@ fn a_player_cannot_reach_up_with_perm_or_setgroup() {
             ("perm group vip setweight 50".into(), "yours is 50"),
             ("perm group owner clear".into(), "its weight is 100"),
             ("perm import x confirm".into(), "Only the server console"),
+            ("perm export line".into(), "Only the server console"),
+            (
+                "perm import perm1:x confirm".into(),
+                "Only the server console",
+            ),
             (format!("setgroup {number} owner"), "cannot change them"),
             (format!("pm setgroup {USER} owner"), "\"perm\""),
             ("pm group grant vip Noclip".into(), "\"perm\""),

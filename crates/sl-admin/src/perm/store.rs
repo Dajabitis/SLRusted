@@ -502,7 +502,15 @@ impl PermStore {
         if checked.as_deref() != Some("ok") {
             return Err(StoreError::Unusable(format!("backup {name} is damaged")));
         }
-        let after = read_book(&from)?;
+        self.load(actor, read_book(&from)?, &format!("imported {name}"))
+    }
+
+    /// The same with the ranks and players of a line, see [`Book::from_line`].
+    pub fn import_line(&self, actor: &Actor, book: Book) -> Result<PathBuf, StoreError> {
+        self.load(actor, book, "imported a line")
+    }
+
+    fn load(&self, actor: &Actor, after: Book, text: &str) -> Result<PathBuf, StoreError> {
         let now = chrono::Utc::now().format("%Y%m%d-%H%M%S-%3f");
         let saved = self.export(&format!("before-import-{now}"))?;
         let mut state = self.state();
@@ -511,7 +519,7 @@ impl PermStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let before = read_book(&tx)?;
         write_book(&tx, &before, &after)?;
-        write_log(&tx, actor, ("", ""), &format!("imported {name}"), false)?;
+        write_log(&tx, actor, ("", ""), text, false)?;
         tx.commit()?;
         state.replace(after, None);
         Ok(saved)

@@ -1,5 +1,9 @@
 # Changelog
 
+## Ranks in one line · unpublished, 2026-12-31
+
+- `perm export line` gives all ranks, players and permissions as one line, without the log. `perm import <line> confirm` loads it on another server. Only the server console can do both, and what was there is saved first.
+
 ## Versions are dates · v2027.1.1-1, 2027-01-01
 
 - The version is the day of the release and its number on that day: `2027.1.1-1`, then `2027.1.1-2`. It is still a beta.

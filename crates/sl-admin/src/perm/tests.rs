@@ -463,6 +463,82 @@ fn a_backup_comes_back_and_saves_what_was_there() {
 }
 
 #[test]
+fn everything_but_the_log_fits_in_one_line() {
+    let folder = Folder::new("line");
+    let store = folder.open();
+    let admin = "76561198000000001@steam";
+    let user = || Target::User(admin.into());
+    let rank = || Target::Rank("admin".into());
+    for change in [
+        Change::Create("admin".into()),
+        Change::Create("vip".into()),
+        Change::Title("admin".into(), "Administrator ąż".into()),
+        Change::Color("admin".into(), "red".into()),
+        Change::Weight("admin".into(), 80),
+        Change::Hidden("admin".into(), true),
+        Change::Set(rank(), "ra.*".into(), true),
+        Change::Set(rank(), "shop.free".into(), false),
+        Change::AddParent(rank(), "vip".into()),
+        Change::AddParent(user(), "admin".into()),
+        Change::Set(user(), "shop.*".into(), true),
+    ] {
+        store
+            .change(&Actor::Console, &change, Some("Somebody"))
+            .unwrap();
+    }
+    let line = store.book().to_line().unwrap();
+    assert!(is_line(&line) && !is_line("permissions"));
+    assert!(line.bytes().all(|b| b.is_ascii_graphic()), "{line}");
+
+    let other = Folder::new("line-other");
+    let other = other.open();
+    other
+        .change(&Actor::Console, &Change::Create("old".into()), None)
+        .unwrap();
+    let saved = other
+        .import_line(&Actor::Console, Book::from_line(&line).unwrap())
+        .unwrap();
+    assert_eq!(other.book(), store.book());
+    other.reload().unwrap();
+    assert_eq!(other.book(), store.book(), "it is in the database too");
+    assert!(saved.exists());
+    let log = other.log(&LogOf::Everything, 100).unwrap();
+    assert_eq!(log.len(), 2, "the log of the first server stays there");
+    assert_eq!(log[0].text, "imported a line");
+}
+
+#[test]
+fn a_wrong_line_is_refused() {
+    let book = Book::default()
+        .with(&Change::Create("admin".into()))
+        .unwrap();
+    let line = book.to_line().unwrap();
+    for end in 0..line.len() {
+        assert!(Book::from_line(&line[..end]).is_err(), "cut off at {end}");
+    }
+    let mut other = line.clone().into_bytes();
+    let at = line.len() / 2;
+    other[at] = if other[at] == b'A' { b'B' } else { b'A' };
+    assert!(Book::from_line(std::str::from_utf8(&other).unwrap()).is_err());
+    assert!(Book::from_line(&line.replacen("perm1:", "perm2:", 1)).is_err());
+
+    let refused = |change: &dyn Fn(&mut Book)| {
+        let mut book = book.clone();
+        change(&mut book);
+        assert!(Book::from_line(&book.to_line().unwrap()).is_err());
+    };
+    refused(&|book| drop(book.ranks.remove(DEFAULT_RANK)));
+    refused(&|book| book.ranks.get_mut(DEFAULT_RANK).unwrap().weight = 5);
+    refused(&|book| book.ranks.get_mut("admin").unwrap().parents = vec!["none".into()]);
+    refused(&|book| book.ranks.get_mut("admin").unwrap().title = "<b>".into());
+    refused(&|book| {
+        let entries = &mut book.ranks.get_mut("admin").unwrap().entries;
+        entries.insert("RA.*".into(), true);
+    });
+    refused(&|book| drop(book.users.insert("a nickname".into(), User::default())));
+}
+
+#[test]
 fn a_foreign_file_is_left_alone() {
     let folder = Folder::new("foreign");
     let path = folder.0.join("permissions.db");

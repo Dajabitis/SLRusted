@@ -22,6 +22,7 @@ p384 = { version = "0.13", features = ["ecdsa", "ecdh", "pem"] }
 p521 = { version = "0.13", features = ["ecdsa", "pem"] }
 aes-gcm = "0.10"
 base64 = "0.22"
+flate2 = "1"
 chrono = { version = "0.4", default-features = false, features = ["std", "serde", "clock"] }
 ureq = "2"
 sha2 = "0.10"

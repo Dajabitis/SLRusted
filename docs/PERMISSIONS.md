@@ -44,9 +44,14 @@ do not work, because anybody can take one.
 | `perm permissions [text]` | those of the Remote Admin, and those plugins have told about |
 | `perm log`, `perm log user <id>`, `perm log group <rank>` | changes and refusals |
 | `perm verbose on/off` | shows what plugins ask |
-| `perm export <name>` | a backup in `SLForge/permissions-backup/<name>.db` |
-| `perm import <name> confirm` | loads it, only from the server console; what was there is saved first |
+| `perm export <name>` | a backup with the log in `SLForge/permissions-backup/<name>.db` |
+| `perm export line` | everything but the log as one line, to be copied to another server; only from the server console |
+| `perm import <name or line> confirm` | replaces everything with it, only from the server console; what was there is saved first |
 | `perm reload` | reads the database again |
+
+The line starts with `perm1:`. Without `confirm` the server only says what is in it, and one that was not copied whole is
+refused. It holds user IDs, so do not post it. A Linux terminal takes about 4000 characters at once, a game panel
+takes more; `perm export line` says so when it is longer.
 
 ## What counts
 
