@@ -3,6 +3,7 @@
 ## Ranks in one line · unpublished, 2026-12-31
 
 - `perm export line` gives all ranks, players and permissions as one line, without the log. `perm import <line> confirm` loads it on another server. Only the server console can do both, and what was there is saved first.
+- The [permission editor](https://dajabitis.github.io/SLRusted-PermEditor/) changes this line in the browser.
 
 ## Versions are dates · 2027.1.1-1, 2027-01-01
 

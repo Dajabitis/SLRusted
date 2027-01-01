@@ -38,6 +38,9 @@ perm export line | import <line> confirm
 <id> is 76561198000000000@steam, 123456789012345678@discord, or the number of a player on the server.
 Remote Admin permissions start with ra., such as ra.Noclip, and ra.* is all of them.";
 
+/// The page that changes an exported line in the browser.
+const EDITOR: &str = "https://dajabitis.github.io/SLRusted-PermEditor/";
+
 const FIRST_STEPS: &str =
     "There are no ranks yet, so nobody has access to the Remote Admin. In this console type:
 perm creategroup owner
@@ -340,7 +343,7 @@ fn export_line(ctx: &mut Ctx, sender: &Sender, store: &PermStore) -> Answer {
     };
     Ok(format!(
         "All ranks and players, without the log. On the other server type perm import, this line, and confirm. \
-         It has user IDs in it, so do not post it.\n{line}{long}"
+         It has user IDs in it, so do not post it. To change it in the browser: {EDITOR}\n{line}{long}"
     ))
 }
 

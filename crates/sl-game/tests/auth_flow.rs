@@ -1019,6 +1019,7 @@ fn ranks_move_in_one_line() {
         let give = format!("perm user {USER} parent set admin");
         perm(ctx, &console, &give, "Done");
         let reply = sl_game::admin::execute_command(ctx, &console, "perm export line").unwrap();
+        assert!(reply.contains("https://dajabitis.github.io/SLRusted-PermEditor/"));
         let line = reply
             .lines()
             .find(|line| line.starts_with("perm1:"))

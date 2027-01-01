@@ -53,6 +53,10 @@ The line starts with `perm1:`. Without `confirm` the server only says what is in
 refused. It holds user IDs, so do not post it. A Linux terminal takes about 4000 characters at once, a game panel
 takes more; `perm export line` says so when it is longer.
 
+The [permission editor](https://dajabitis.github.io/SLRusted-PermEditor/) changes such a line in the browser and gives
+the `perm import` command for it. Nothing is sent anywhere. The import replaces everything, also what was changed on
+the server after the export.
+
 ## What counts
 
 - `myplugin.*` gives one level, such as `myplugin.heal`. `myplugin.*.*` gives up to two, `myplugin.^*` all levels, and
