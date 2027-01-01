@@ -49,6 +49,24 @@ impl Session {
         }
     }
 
+    pub(super) fn unlock_scp268_use(&mut self, serial: u16) {
+        if let Some(inv) = &mut self.inventories {
+            inv.use_lock(serial, None);
+        }
+    }
+
+    pub(super) fn cancel_scp268_use_for_drop(
+        &mut self,
+        conn: ConnectionId,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        if let Some(serial) = self.scp268.cancel_pre_worn_use(conn) {
+            self.unlock_scp268_use(serial);
+            self.broadcast_use(serial, false, server, now);
+        }
+    }
+
     /// `Scp268.EquipUpdate` and `OnHolstered` for every owner of the hat, every frame.
     pub(crate) fn update_scp268(
         &mut self,
@@ -68,7 +86,8 @@ impl Session {
                 .advance_with_level_time(&held, &invisible, now, self.simulation_now)
         {
             match event {
-                crate::scp268::Event::Worn(conn, _) => {
+                crate::scp268::Event::Worn(conn, serial) => {
+                    self.unlock_scp268_use(serial);
                     self.on_scp268_worn(conn, players, world);
                     if let Some((serial, item_type)) =
                         self.inventories.as_ref().and_then(|inv| inv.current(conn))
@@ -77,6 +96,7 @@ impl Session {
                     }
                 }
                 crate::scp268::Event::Cancelled(conn, serial) => {
+                    self.unlock_scp268_use(serial);
                     self.dispatch_item_use_cancelled(conn, serial, crate::inventory::item::SCP268);
                     self.broadcast_use(serial, false, server, now);
                 }
@@ -99,6 +119,7 @@ impl Session {
         for event in self.scp268.reset(conn) {
             match event {
                 crate::scp268::Event::Cancelled(_, serial) => {
+                    self.unlock_scp268_use(serial);
                     self.broadcast_use(serial, false, server, now);
                 }
                 crate::scp268::Event::Removed(conn, serial) => {
