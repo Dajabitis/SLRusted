@@ -1070,6 +1070,8 @@ pub struct Inventories {
     pub jailbirds: Jailbirds,
     pub marshmallows: Marshmallows,
     pub scp1509s: Scp1509s,
+    /// SCP-1576's server horn phase while carried, keyed by item serial.
+    scp1576_horns: HashMap<u16, crate::scp1576::Horn>,
     /// Custom item definitions and instances (see `crate::custom_items`).
     pub custom_items: crate::custom_items::CustomItems,
     /// `AttachmentsServerHandler.PlayerPreferences`: attachment codes by weapon.
@@ -1184,6 +1186,7 @@ impl Inventories {
             jailbirds,
             marshmallows,
             scp1509s,
+            scp1576_horns: HashMap::new(),
             custom_items: crate::custom_items::CustomItems::default(),
             preferences: HashMap::new(),
             outbox: Vec::new(),
@@ -2743,6 +2746,15 @@ impl Inventories {
         out
     }
 
+    pub(crate) fn update_scp1576_horn(&mut self, serial: u16, motion: crate::scp1576::HornMotion) {
+        self.scp1576_horns.entry(serial).or_default().apply(motion);
+    }
+
+    pub(crate) fn restore_scp1576_horn(&mut self, serial: u16, horn: u8) {
+        self.scp1576_horns
+            .insert(serial, crate::scp1576::Horn::from_pickup(horn));
+    }
+
     pub fn apply_pickup_state(
         &self,
         schema: &sl_proto::Schema,
@@ -2750,6 +2762,18 @@ impl Inventories {
         object: &mut sl_net::world::NetObject,
         serial: u16,
     ) -> Result<(), crate::objects::ObjectError> {
+        if let Some(horn) = self.scp1576_horns.get(&serial)
+            && template.behaviour_index(crate::scp1576::PICKUP).is_some()
+        {
+            crate::objects::set_sync_var(
+                schema,
+                template,
+                object,
+                crate::scp1576::PICKUP,
+                crate::scp1576::PICKUP_HORN,
+                json!(horn.pickup_byte()),
+            )?;
+        }
         if let Some(radio) = self.radios.get(&serial) {
             crate::objects::set_sync_var(
                 schema,
@@ -3036,6 +3060,8 @@ impl Inventories {
         // ChaosKeycardItem.OnRemoved ends the visual session even if the pickup
         // survives and its item serial is reused by the next owner.
         self.chaos_snakes.remove(&serial);
+        // OnRemoved has already copied the horn to the new pickup's initial state.
+        self.scp1576_horns.remove(&serial);
         // Firearms, Micro-HIDs, Jailbirds, Marshmallows and SCP-1509 stay in their
         // serial-indexed registries while on the ground.
         self.send(conn, players, world, server, now);
@@ -3105,6 +3131,7 @@ impl Inventories {
         self.jailbirds.destroy_serial(serial);
         self.marshmallows.destroy_serial(serial);
         self.scp1509s.destroy_serial(serial);
+        self.scp1576_horns.remove(&serial);
         self.radios.remove(&serial);
         self.candy_bags.remove(&serial);
         self.blocked_equips.remove(&serial);

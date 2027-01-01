@@ -157,6 +157,7 @@ struct Pickup {
     from_locker: bool,
     radio_fields: Option<(usize, usize)>,
     ammo_index: Option<usize>,
+    scp1576_horn_index: Option<usize>,
     initial_motion: Option<Motion>,
     ordinary_inventory_drop: bool,
     motion_sync: Option<MotionSync>,
@@ -935,6 +936,9 @@ impl Searches {
                     .sync_var_index("SavedEnabled")
                     .zip(template.behaviours[component].sync_var_index("SavedRange")),
                 ammo_index: template.behaviours[component].sync_var_index("SavedAmmo"),
+                scp1576_horn_index: (template.behaviours[component].script == crate::scp1576::PICKUP)
+                    .then(|| template.behaviours[component].sync_var_index(crate::scp1576::PICKUP_HORN))
+                    .flatten(),
                 initial_motion: None,
                 ordinary_inventory_drop: false,
                 motion_sync: None,
@@ -944,6 +948,29 @@ impl Searches {
         self.pending_bodies.insert(net_id);
         self.new_pickups.insert(net_id);
         self.register_jar(net_id, item as i32, template, object);
+    }
+
+    /// OnAdded reads the stored byte before the pickup is destroyed.
+    pub(crate) fn recover_scp1576_horn(
+        &self,
+        id: u32,
+        inventories: &mut Inventories,
+        world: &World,
+    ) {
+        let Some(pickup) = self.pickups.get(&id).filter(|p| p.item == item::SCP1576) else {
+            return;
+        };
+        let horn = pickup.scp1576_horn_index
+            .and_then(|index| {
+                world.get(id)?.components[pickup.component]
+                    .state()
+                    .sync_vars
+                    .get(index)
+                    .first()
+                    .copied()
+            })
+            .unwrap_or_default();
+        inventories.restore_scp1576_horn(pickup.serial, horn);
     }
 
     pub fn mark_from_locker(&mut self, net_id: u32) {
@@ -1803,6 +1830,7 @@ impl Searches {
                 inventories.collect(conn, serial, item, players, world, server, now)
             };
             if collected {
+                self.recover_scp1576_horn(s.target, inventories, world);
                 inventories.patch_pickup_net_id(conn, serial, s.target);
                 if inventories.is_scp_objective_item(item)
                     && self.objective_blacklisted_serials.insert(serial)
@@ -2083,6 +2111,7 @@ mod pocket_tests {
                 from_locker: true,
                 radio_fields: None,
                 ammo_index: None,
+                scp1576_horn_index: None,
                 initial_motion: None,
                 ordinary_inventory_drop: false,
                 motion_sync: Some(MotionSync {
@@ -2160,6 +2189,7 @@ mod pocket_tests {
                 from_locker: false,
                 radio_fields: None,
                 ammo_index: None,
+                scp1576_horn_index: None,
                 initial_motion: None,
                 ordinary_inventory_drop: false,
                 motion_sync: None,
@@ -2263,6 +2293,7 @@ mod pocket_tests {
                     from_locker: false,
                     radio_fields: None,
                     ammo_index: None,
+                    scp1576_horn_index: None,
                     initial_motion: None,
                     ordinary_inventory_drop: false,
                     motion_sync: None,
@@ -2399,6 +2430,7 @@ mod pocket_tests {
                     from_locker: false,
                     radio_fields: None,
                     ammo_index: None,
+                    scp1576_horn_index: None,
                     initial_motion: None,
                     ordinary_inventory_drop: false,
                     motion_sync: None,
@@ -2476,6 +2508,7 @@ mod pocket_tests {
                     from_locker: false,
                     radio_fields: None,
                     ammo_index: None,
+                    scp1576_horn_index: None,
                     initial_motion: None,
                     ordinary_inventory_drop: false,
                     motion_sync: None,
