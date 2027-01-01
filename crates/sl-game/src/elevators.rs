@@ -24,6 +24,7 @@ use crate::session::plugins::aim::{Fit, Met};
 use crate::waypoints::Waypoints;
 
 pub(crate) mod gate_b_animation;
+pub mod miniwave_spawn;
 
 const CHAMBER: &str = "Interactables.Interobjects.ElevatorChamber";
 const MINIWAVE: &str = "Interactables.Interobjects.MiniwaveElevatorChamber";
