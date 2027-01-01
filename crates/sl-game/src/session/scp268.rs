@@ -63,6 +63,7 @@ impl Session {
     ) {
         if let Some(serial) = self.scp268.cancel_pre_worn_use(conn) {
             self.unlock_scp268_use(serial);
+            self.dispatch_item_use_cancelled(conn, serial, crate::inventory::item::SCP268);
             self.broadcast_use(serial, false, server, now);
         }
     }
