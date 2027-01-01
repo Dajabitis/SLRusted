@@ -3879,6 +3879,15 @@ impl Session {
             );
             return true;
         }
+        // The transient vanilla pickup created by an already-activated consumable's
+        // drop is destroyed by OnRemoved before it can enter play. Apply the same
+        // final state without allocating a network identity or reapplying effects.
+        if self.medicines.remove_activated_for_drop(conn, serial) {
+            if let Some(inv) = &mut self.inventories {
+                inv.consume(conn, serial, players, world, server, now);
+            }
+            return true;
+        }
         if self
             .grenades
             .held
@@ -5095,6 +5104,12 @@ impl Session {
         Some(selected)
     }
 
+    fn inventory_item_usage_blocked(&self, conn: ConnectionId) -> bool {
+        self.effects.active(conn, Status::Strangled, self.simulation_now)
+            || self.effects.scp956_target_affected(conn, self.simulation_now)
+            || self.interactions_blocked(conn)
+    }
+
     pub fn on_item_state_message(&mut self, conn: ConnectionId, id: u16, payload: &[u8]) -> bool {
         if !self
             .roles
@@ -5104,10 +5119,14 @@ impl Session {
             return true;
         }
         let player = self.players_net_id(conn).unwrap_or(0);
+        let is_radio = id == message_id(crate::item_states::RADIO_COMMAND);
+        if is_radio && self.inventory_item_usage_blocked(conn) {
+            return matches!(payload, [0..=2]);
+        }
         let Some(inv) = &mut self.inventories else {
             return true;
         };
-        if id == message_id(crate::item_states::RADIO_COMMAND) {
+        if is_radio {
             inv.on_radio_command(conn, player, payload)
         } else {
             inv.on_light(conn, player, payload)
@@ -14003,5 +14022,58 @@ mod emergency_release_tests {
             !verify(vec![slab(0.5, 0, button), slab(1.0, button, 3)]),
             "a wall in front, whose room has the number of the button"
         );
+    fn dropping_activated_medkit_ends_use_without_floor_pickup() {
+        let (mut session, players, mut world, mut server, serial) = carried_medkit_fixture();
+        session.roles.insert(1, PlayerRole { role: role::CLASS_D, ..Default::default() });
+        let inv = session.inventories.as_mut().unwrap();
+        inv.select_serial(1, serial, &players, &mut world);
+        assert_eq!(inv.current(1), Some((serial, item::MEDKIT)));
+        session.medicines.configs.insert(
+            item::MEDKIT,
+            crate::medicines::Config {
+                use_time: 2.0, activation: 0.75, cancel_time: 0.5,
+                instant_heal: 0.0, ahp: 0.0, curve: None,
+                regen_duration: 0.0, regen_health: 0.0,
+            },
+        );
+        let mut use_msg = NetworkWriter::new();
+        use_msg.write_u8(0).write_u16(serial);
+        session.on_usable(1, use_msg.as_bytes(), &mut server, 0.0);
+        let mut drop_msg = NetworkWriter::new();
+        drop_msg.write_u16(serial).write_bool(false);
+        session.on_drop(1, drop_msg.as_bytes(), &players, &mut world, &mut server, 0.5);
+        assert_eq!(session.inventories.as_ref().unwrap().current(1), Some((serial, item::MEDKIT)));
+        session.update_medicines(&players, &mut world, &mut server, 1.0, 1.0, 0.0);
+        assert!(session.inventories.as_ref().unwrap().allow_holster(serial));
+        session.on_drop(1, drop_msg.as_bytes(), &players, &mut world, &mut server, 1.1);
+        assert!(session.inventories.as_ref().unwrap().items(1).is_empty());
+        assert!(session.pickup_views(&world).is_empty());
+        assert!(session.medicines.advance(&HashMap::new(), 2.1).is_empty());
+    }
+
+    #[test]
+    fn radio_controls_resume_after_the_item_use_block_clears() {
+        let mut session = pickup_session();
+        session.roles.insert(1, PlayerRole { role: role::CLASS_D, ..Default::default() });
+        let mut data = ItemData::default();
+        data.categories.insert(item::RADIO, crate::inventory::category::RADIO);
+        session.set_inventories(Inventories::new(data));
+        let players = Players::test_roster(&[(1, 10)]);
+        let mut world = World::new();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        let inventory = session.inventories.as_mut().unwrap();
+        let serial = inventory.give(1, item::RADIO, 1, &players, &mut world, &mut server, 0.0).unwrap();
+        let msg = message_id(crate::item_states::RADIO_COMMAND);
+        assert!(session.on_item_state_message(1, msg, &[0]));
+        assert!(session.inventories.as_ref().unwrap().radio_state(serial).unwrap().enabled);
+        session.effects.enable(1, Status::Strangled, 5.0, 0.0, &players, &mut world);
+        assert!(session.on_item_state_message(1, msg, &[1]));
+        assert!(session.inventories.as_ref().unwrap().radio_state(serial).unwrap().enabled);
+        session.effects.disable(1, Status::Strangled, &players, &mut world);
+        assert!(session.on_item_state_message(1, msg, &[1]));
+        assert!(!session.inventories.as_ref().unwrap().radio_state(serial).unwrap().enabled);
+    }
+
+    #[test]
     }
 }
