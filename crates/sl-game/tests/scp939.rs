@@ -1063,14 +1063,13 @@ fn lunge_floor_with_secondary_wall(f: &mut Fixture, secondary_wall: bool) -> f32
     );
     f.session
         .set_physics(builder.build_with_dynamics().unwrap(), &f.world);
-    let y = sl_game::spawnpoints::base_role(&f.roles, i32::from(role::SCP_939))
+    sl_game::spawnpoints::base_role(&f.roles, i32::from(role::SCP_939))
         .unwrap()
         .movement
         .as_ref()
         .unwrap()
         .height
-        * 0.5;
-    y
+        * 0.5
 }
 
 fn focus_jump(f: &mut Fixture, y: f32) -> f64 {

@@ -542,10 +542,10 @@ impl Session {
                     }
                 }
             }
-            if frame.broken {
-                if let Effect::Rpc { payload, .. } = disruptor::State::broken_rpc(serial) {
-                    self.send_autosync_to(HOST_CONNECTION, 0, item, To::All, &payload, players, server, now);
-                }
+            if frame.broken
+                && let Effect::Rpc { payload, .. } = disruptor::State::broken_rpc(serial)
+            {
+                self.send_autosync_to(HOST_CONNECTION, 0, item, To::All, &payload, players, server, now);
             }
             if frame.unlock {
                 self.searches.set_locked(world, id, false);

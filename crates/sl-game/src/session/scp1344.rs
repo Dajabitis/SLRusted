@@ -558,6 +558,11 @@ impl Session {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::roles::role;
+
     #[test]
     fn visor_detection_tracks_movement_then_camping_per_observer() {
         let mut session = super::super::view_yaw_tests::test_session();
@@ -630,3 +635,4 @@ impl Session {
         tick(&mut session, &mut world, 31.03, false);
         assert!(session.scp1344.movement.is_empty());
     }
+}

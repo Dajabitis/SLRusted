@@ -61,7 +61,7 @@ impl Session {
             permissions: self.door_permissions(conn),
             bypass: self.has_admin_flag(conn, crate::session::admin::admin_flag::BYPASS_MODE),
         };
-        if let Some(on) = self.warhead_panels.next_lever(id, collider, player) {
+        if let Some(on) = self.warhead_panels.next_lever(id, collider, player, now) {
             let subject = Subject {
                 net_id: id,
                 detail: i32::from(on),

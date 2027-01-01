@@ -239,6 +239,20 @@ impl PlayerFactory {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_stub_with_scp1344_effect() -> Self {
+        let mut factory = Self::test_stub();
+        factory.effects = [
+            crate::effects::Effect::Scp1344,
+            crate::effects::Effect::Blindness,
+            crate::effects::Effect::Scp1344Detected,
+        ]
+        .into_iter()
+        .map(|effect| effect.script().to_owned())
+        .collect();
+        factory
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_stub_with_strangled_effect() -> Self {
         let mut factory = Self::test_stub();
         factory

@@ -331,6 +331,7 @@ impl Panels {
         id: u32,
         collider_id: u8,
         player: crate::doors::Interactor,
+        now: f64,
     ) -> Option<bool> {
         let panel = self.entries.get(&id)?;
         let is_near = panel.colliders.iter().any(|(collider, point)| {
@@ -338,12 +339,11 @@ impl Panels {
                 && crate::geometry::sqr_distance(*point, player.position)
                     <= crate::doors::MAX_DISTANCE.powi(2)
         });
-        let is_moving = panel.lever_status > 0.0 && panel.lever_status < 1.0;
         (panel.script == INTERNAL_PANEL
             && collider_id == LEVER
             && player.alive
             && is_near
-            && !is_moving)
+            && panel.is_lever_ready(now))
             .then_some(!panel.enabled)
     }
 
@@ -423,13 +423,7 @@ impl Panels {
             }
             if collider_id == LEVER {
                 let enabling = !panel.enabled;
-                let seconds = panel.lever_cooldown
-                    + if enabling {
-                        LEVER_ENABLE_ANIMATION
-                    } else {
-                        0.0
-                    };
-                if now < panel.last_lever_switch + f64::from(seconds) {
+                if !panel.is_lever_ready(now) {
                     return PanelAction::None;
                 }
                 panel.last_lever_switch = now;
@@ -467,6 +461,15 @@ impl Panels {
 }
 
 impl Panel {
+    fn is_lever_ready(&self, now: f64) -> bool {
+        let animation = if self.enabled {
+            0.0
+        } else {
+            LEVER_ENABLE_ANIMATION
+        };
+        now >= self.last_lever_switch + f64::from(self.lever_cooldown + animation)
+    }
+
     fn set(&self, schema: &Schema, world: &mut World, id: u32, name: &str, value: bool) {
         if let Some(o) = world.get_mut(id) {
             let _ = set_sync_var(schema, &self.template, o, self.script, name, json!(value));
@@ -883,6 +886,8 @@ mod lever_tests {
                 template,
                 script: INTERNAL_PANEL,
                 colliders: vec![(LEVER, [0.0; 3])],
+                paths: Default::default(),
+                position: [0.0; 3],
                 enabled: false,
                 unlocked: false,
                 scanner: 0,

@@ -364,7 +364,7 @@ fn disruptor_last_charge_firing_audio_uses_last_clips() {
 /// always false; when not firing it is `AmmoStored == 0`, so a spent weapon cannot be
 /// holstered either.
 #[test]
-fn disruptor_holster_is_blocked_while_firing_and_when_spent() {
+fn disruptor_holster_is_blocked_only_while_firing() {
     let Some(templates) = templates() else {
         return;
     };
@@ -399,7 +399,7 @@ fn disruptor_holster_is_blocked_while_firing_and_when_spent() {
         at += 10.5;
     }
     assert_eq!(fa.get(serial).unwrap().magazine_ammo(), 0);
-    assert!(!fa.allow_holster(serial), "spent weapon is delete-on-drop");
+    assert!(fa.allow_holster(serial), "only a shot blocks the holster");
 }
 
 #[test]

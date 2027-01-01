@@ -525,6 +525,7 @@ impl Session {
 
     /// The stock pickup extension runs template hitreg at its actual barrel pose.
     /// No client claim or equipped owner camera participates in this path.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn fire_ground_disruptor(
         &mut self,
         owner: ConnectionId,

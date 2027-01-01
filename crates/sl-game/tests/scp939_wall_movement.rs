@@ -164,7 +164,7 @@ fn pb2_scp939_ordinary_flight_tracks_native_wall_slide_without_correction() {
     let data = ColliderFile::load(&root.join("world/colliders.json")).unwrap();
     let mut rng = rand::thread_rng();
     let mut failures = Vec::new();
-    for case in frames.chunks_exact(100) {
+    for case in frames.as_chunks::<100>().0 {
         let first = &case[0];
         assert!(
             case.iter()
@@ -354,7 +354,7 @@ fn replay_at_owner_cadence(frames: &[Frame], cadences: &[OwnerCadence], family: 
     let mut rng = rand::thread_rng();
     let mut failures = Vec::new();
     let mut tested = 0;
-    for case in frames.chunks_exact(100) {
+    for case in frames.as_chunks::<100>().0 {
         let first = &case[0];
         assert!(
             case.iter()

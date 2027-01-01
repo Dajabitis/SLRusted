@@ -341,6 +341,11 @@ pub struct Scp3114 {
 }
 
 impl Scp3114 {
+    pub(crate) fn pending_disguise_ref(&self) -> Option<(u32, u8)> {
+        self.progress
+            .map(|progress| (progress.net_id, progress.component))
+    }
+
     /// `SpawnObject` / `ResetObject`.
     pub fn spawn(p: &Scp3114Params, now: f64) -> Self {
         Self {

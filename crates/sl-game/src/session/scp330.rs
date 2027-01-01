@@ -1531,7 +1531,12 @@ impl Session {
         }
     }
 }
-    }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inventory::{Inventories, ItemData};
+    use crate::roles::role;
 
     #[test]
     fn candy_bowl_uses_reset_across_role_lives_on_same_connection() {
@@ -1597,3 +1602,5 @@ impl Session {
         session.interact_candy_bowl(1, bowl_id, 1, &players, &mut world, &mut server, 2.2);
         assert_eq!(session.candy.bowls[&bowl_id].uses[&1].0, 1);
         assert!(!session.has_severed_hands(1));
+    }
+}

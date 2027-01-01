@@ -1099,6 +1099,26 @@ impl Session {
         }
     }
 
+    pub(super) fn player_hazard_capsule(
+        &self,
+        conn: ConnectionId,
+        role: &crate::roles::PlayerRole,
+    ) -> Option<(Vec3, f32, f32)> {
+        let motor = self.motors.get(&conn)?;
+        let stats = self.spawnpoints.stats(i32::from(role.role))?;
+        let scale = self.scale(conn);
+        let (height, center) = motor
+            .crouch
+            .capsule(stats.height, stats.height * stats.crouch_height_ratio);
+        let mut position = role.position;
+        position[1] -= center * scale[1];
+        Some((
+            position,
+            stats.radius * scale[0].max(scale[2]),
+            height * scale[1],
+        ))
+    }
+
     /// `FirstPersonMovementModule.UpdateMovement` on the server for every player, once per
     /// update before positions are distributed.
     #[allow(clippy::too_many_arguments)]
@@ -2824,7 +2844,7 @@ mod tests {
             capsule: Capsule { radius: 0.36, height: 1.875, step_offset: 0.22, skin_width: 0.06 },
             center: 0.0, max_speed: 0.598, jump_speed: 0.0, slope_limit: 45.0,
             gravity: DEFAULT_GRAVITY, dt: 1.0 / 60.0, vertical, mask: 1, ground_mask: 1,
-            excluded_instances: [u32::MAX; 16],
+            excluded_instances: [u32::MAX; 16], roles: 0,
         };
         let mut stationary = solve_motor(&floor, input, |_| {});
         assert!(stationary.vertical.grounded);

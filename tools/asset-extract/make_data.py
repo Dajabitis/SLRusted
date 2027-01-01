@@ -25,6 +25,7 @@ BUILD = 27538155
 APP = 996560
 
 EXTRACT = Path(__file__).resolve().parent / "extract.py"
+ARRIVAL = EXTRACT.with_name("chaoscar_arrival.py")
 # The run without a target leaves these two out.
 TARGETS = (
     ("Reading the map, items and roles, this takes a few minutes", []),
@@ -141,6 +142,9 @@ def main() -> int:
         # -u: the lines come one by one, not all at the end.
         extract = [sys.executable, "-u", "-I", str(EXTRACT), str(content), str(new / "world"), *target]
         progress.run(title, extract)
+    # Not in WORLD: the server works without it, so data that was made before is still whole.
+    progress.run("Reading the arrival of the Chaos car",
+                 [sys.executable, "-I", str(ARRIVAL), str(content), str(new / "world" / "chaoscar-arrival.json")])
     if bad := missing(new):
         fail(f"The game's data is not complete, missing: {', '.join(bad)}")
     replace(new, data)

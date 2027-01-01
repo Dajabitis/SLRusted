@@ -1155,6 +1155,7 @@ impl Elevators {
     /// Native ServerSetDestinationInstantly for the Surface spawn sequence.
     /// Caller owns map mutation and must consume the relocation before any gameplay
     /// movement queries; this is intentionally separate from an ordinary level request.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn force_reset_miniwave(
         &mut self,
         schema: &Schema,
@@ -1840,16 +1841,15 @@ mod chamber_motion_tests {
         let mut rpc_seen = false;
         while let Some(transmit) = server.poll_transmit() {
             for frame in unbatch(&transmit.data).unwrap().1 {
-                if let Some(Message::Rpc(rpc)) = Message::decode(frame).unwrap() {
-                    if rpc.net_id == id
-                        && rpc.function_hash
-                            == mirror_proto::function_hash(
-                                "System.Void Interactables.Interobjects.ElevatorChamber::ServerSetDestinationInstantly(System.Int32)",
-                            )
-                    {
-                        assert_eq!(rpc.payload, 0_i32.to_le_bytes());
-                        rpc_seen = true;
-                    }
+                if let Some(Message::Rpc(rpc)) = Message::decode(frame).unwrap()
+                    && rpc.net_id == id
+                    && rpc.function_hash
+                        == mirror_proto::function_hash(
+                            "System.Void Interactables.Interobjects.ElevatorChamber::ServerSetDestinationInstantly(System.Int32)",
+                        )
+                {
+                    assert_eq!(rpc.payload, 0_i32.to_le_bytes());
+                    rpc_seen = true;
                 }
             }
         }

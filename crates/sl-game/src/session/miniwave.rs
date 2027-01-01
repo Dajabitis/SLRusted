@@ -4,6 +4,7 @@ use crate::elevators::miniwave_spawn::{
     self, Candidate, GridCursor, LifecycleAction, Occupant, Ownership,
 };
 use crate::elevators::{MiniwaveFrame, Sequence};
+use std::collections::hash_map::Entry;
 
 pub(super) struct ActiveSequence {
     ownership: Ownership,
@@ -97,17 +98,13 @@ impl Session {
             .miniwave_sequences
             .get(&frame.group)
             .is_none_or(|s| s.ownership.faction.is_none());
-        if !self.miniwave_sequences.contains_key(&frame.group) {
+        if let Entry::Vacant(entry) = self.miniwave_sequences.entry(frame.group) {
             let points =
                 miniwave_spawn::grid(frame.extents, frame.padding, frame.height_offset, rng)?;
-            let grid = GridCursor::new(points)?;
-            self.miniwave_sequences.insert(
-                frame.group,
-                ActiveSequence {
-                    ownership: Ownership::default(),
-                    grid,
-                },
-            );
+            entry.insert(ActiveSequence {
+                ownership: Ownership::default(),
+                grid: GridCursor::new(points)?,
+            });
         }
         let position = self
             .miniwave_sequences

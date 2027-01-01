@@ -8865,7 +8865,15 @@ impl Session {
             } else {
                 None
             };
-        let conditional_spawn = if use_spawnpoint && ntf_spawn.is_none() {
+        // A spawn point of the map editor wins, so no lift is sent for it.
+        let editor_spawn = if use_spawnpoint {
+            self.schema
+                .enum_name("RoleTypeId", i64::from(r))
+                .and_then(|name| self.map_editor.player_spawn(name))
+        } else {
+            None
+        };
+        let conditional_spawn = if use_spawnpoint && ntf_spawn.is_none() && editor_spawn.is_none() {
             let code = if source == "escape" {
                 Some(crate::roles::change_reason::ESCAPED)
             } else if source == "wave" && self.active_wave.is_some_and(Wave::is_mini) {
@@ -8891,10 +8899,7 @@ impl Session {
             state.position = position;
             state.yaw = yaw;
         }
-        if use_spawnpoint
-            && let Some(name) = self.schema.enum_name("RoleTypeId", i64::from(r))
-            && let Some((position, yaw)) = self.map_editor.player_spawn(name)
-        {
+        if let Some((position, yaw)) = editor_spawn {
             state.position = position;
             state.yaw = yaw;
         }
@@ -11974,6 +11979,9 @@ mod view_yaw_tests {
             }
             recipients.sort_unstable();
             assert_eq!(recipients, [1, 2]);
+        }
+    }
+
     #[test]
     fn locker_waypoint_remains_active_until_cooldown_and_native_motion_finish() {
         let mut session = test_session();
@@ -14277,11 +14285,144 @@ mod scp953_late_join_tests {
 }
 
 #[cfg(test)]
-mod emergency_release_tests {
+mod dropped_item_tests {
     use super::*;
-    use sl_physics::{Layers, PhysicsWorld, Placement, Shape, math::Affine};
+    use crate::inventory::{Inventories, ItemData, item};
+    use mirror_proto::component::{ComponentState, SyncVars};
+    use rand::rngs::mock::StepRng;
+    use serde_json::json;
+    use sl_proto::ObjectTemplate;
+    use sl_proto::templates::BehaviourTemplate;
 
-    /// A map collider has the index of its room as owner and the net id of its object as group.
+    const PICKUP_INFO: &str = "InventorySystem.Items.Pickups.PickupSyncInfo";
+    const PICKUP_SERIALIZER: &str =
+        "InventorySystem.Items.Pickups.PickupSyncInfoSerializer::WritePickupSyncInfo";
+
+    fn pickup_session() -> Session {
+        let schema = Arc::new(
+            serde_json::from_value(json!({
+                "messages": [],
+                "behaviours": [],
+                "generated_writers": {},
+                "writers": {
+                    (PICKUP_INFO): PICKUP_SERIALIZER,
+                    "System.Byte": "Mirror.NetworkWriterExtensions::WriteByte"
+                }
+            }))
+            .unwrap(),
+        );
+        let spawnpoints = RoleSpawnpoints::new(&[], &Default::default(), &mut StepRng::new(0, 0));
+        let mut session = Session::new(
+            Default::default(),
+            schema,
+            spawnpoints,
+            Waypoints::from_net_ids(vec![(1, [0.0; 3])]),
+            None,
+            20,
+        );
+        session.set_inventories(Inventories::new(ItemData::default()));
+        let template = ObjectTemplate {
+            scene_id: 0,
+            asset_id: 2,
+            server_only: false,
+            object: "TestMedkitPickup".into(),
+            local_scale: [1.0; 3],
+            local_position: [0.0; 3],
+            local_rotation: [0.0, 0.0, 0.0, 1.0],
+            net_id_waypoint: false,
+            colliders: Vec::new(),
+            behaviours: vec![BehaviourTemplate {
+                script: "InventorySystem.Items.Pickups.ItemPickupBase".into(),
+                path: "TestMedkitPickup".into(),
+                enabled: true,
+                state: ComponentState::new(SyncVars::new(vec![1], vec![vec![0; 8]]), 1),
+                custom_serialize: None,
+                unset: Vec::new(),
+                sync_vars: vec![("Info".into(), PICKUP_INFO.into())],
+                effects: Vec::new(),
+                settings: Default::default(),
+                door: None,
+                blast: None,
+                elevator: None,
+                airlock: None,
+                decontamination: Vec::new(),
+            }],
+        };
+        session.add_pickup_template(item::MEDKIT, template, Some(0.5));
+        session
+    }
+
+    fn carried_medkit_fixture() -> (Session, Players, World, MirrorServer, u16) {
+        let mut session = pickup_session();
+        let mut data = ItemData::default();
+        data.categories.insert(item::MEDKIT, crate::inventory::category::MEDICAL);
+        session.set_inventories(Inventories::new(data));
+        let players = Players::test_roster(&[(1, 10)]);
+        let mut world = World::new();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        let serial = session.inventories.as_mut().unwrap()
+            .give(1, item::MEDKIT, 1, &players, &mut world, &mut server, 0.0)
+            .unwrap();
+        assert_eq!(session.inventories.as_ref().unwrap().items(1), vec![(serial, item::MEDKIT)]);
+        (session, players, world, server, serial)
+    }
+
+    #[test]
+    fn dropping_activated_medkit_ends_use_without_floor_pickup() {
+        let (mut session, players, mut world, mut server, serial) = carried_medkit_fixture();
+        session.roles.insert(1, PlayerRole { role: role::CLASS_D, ..Default::default() });
+        let inv = session.inventories.as_mut().unwrap();
+        inv.select_serial(1, serial, &players, &mut world);
+        assert_eq!(inv.current(1), Some((serial, item::MEDKIT)));
+        session.medicines.configs.insert(
+            item::MEDKIT,
+            crate::medicines::Config {
+                use_time: 2.0, activation: 0.75, cancel_time: 0.5,
+                instant_heal: 0.0, ahp: 0.0, curve: None,
+                regen_duration: 0.0, regen_health: 0.0,
+            },
+        );
+        let mut use_msg = NetworkWriter::new();
+        use_msg.write_u8(0).write_u16(serial);
+        session.on_usable(1, use_msg.as_bytes(), &mut server, 0.0);
+        let mut drop_msg = NetworkWriter::new();
+        drop_msg.write_u16(serial).write_bool(false);
+        session.on_drop(1, drop_msg.as_bytes(), &players, &mut world, &mut server, 0.5);
+        assert_eq!(session.inventories.as_ref().unwrap().current(1), Some((serial, item::MEDKIT)));
+        session.update_medicines(&players, &mut world, &mut server, 1.0, 1.0, 0.0);
+        assert!(session.inventories.as_ref().unwrap().allow_holster(serial));
+        session.on_drop(1, drop_msg.as_bytes(), &players, &mut world, &mut server, 1.1);
+        assert!(session.inventories.as_ref().unwrap().items(1).is_empty());
+        assert!(session.pickup_views(&world).is_empty());
+        assert!(session.medicines.advance(&HashMap::new(), 2.1).is_empty());
+    }
+
+    #[test]
+    fn radio_controls_resume_after_the_item_use_block_clears() {
+        let mut session = pickup_session();
+        session.roles.insert(1, PlayerRole { role: role::CLASS_D, ..Default::default() });
+        let mut data = ItemData::default();
+        data.categories.insert(item::RADIO, crate::inventory::category::RADIO);
+        session.set_inventories(Inventories::new(data));
+        let mut players = Players::test_roster(&[(1, 10)]);
+        players.factory = crate::player::PlayerFactory::test_stub_with_strangled_effect();
+        let mut world = World::new();
+        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
+        let inventory = session.inventories.as_mut().unwrap();
+        let serial = inventory.give(1, item::RADIO, 1, &players, &mut world, &mut server, 0.0).unwrap();
+        let msg = message_id(crate::item_states::RADIO_COMMAND);
+        assert!(session.on_item_state_message(1, msg, &[0]));
+        assert!(session.inventories.as_ref().unwrap().radio_state(serial).unwrap().enabled);
+        session.effects.enable(1, Status::Strangled, 5.0, 0.0, &players, &mut world);
+        assert!(session.effects.active(1, Status::Strangled, session.simulation_now));
+        assert!(session.on_item_state_message(1, msg, &[1]));
+        assert!(session.inventories.as_ref().unwrap().radio_state(serial).unwrap().enabled);
+        session.effects.disable(1, Status::Strangled, &players, &mut world);
+        assert!(!session.effects.active(1, Status::Strangled, session.simulation_now));
+        assert!(session.on_item_state_message(1, msg, &[1]));
+        assert!(!session.inventories.as_ref().unwrap().radio_state(serial).unwrap().enabled);
+    }
+
     #[test]
     fn scp1576_horn_round_trips_through_drop_search_and_redrop() {
         let mut session = pickup_session();
@@ -14379,6 +14520,7 @@ mod emergency_release_tests {
         );
         assert!(session.searches.start_search(
             2,
+            20,
             1,
             id,
             false,
@@ -14419,6 +14561,12 @@ mod emergency_release_tests {
             "new owner retained the quantized position"
         );
     }
+}
+
+#[cfg(test)]
+mod emergency_release_tests {
+    use super::*;
+    use sl_physics::{Layers, PhysicsWorld, Placement, Shape, math::Affine};
 
     #[test]
     fn a_release_is_known_by_the_group_of_its_glass() {
@@ -14454,61 +14602,5 @@ mod emergency_release_tests {
             !verify(vec![slab(0.5, 0, button), slab(1.0, button, 3)]),
             "a wall in front, whose room has the number of the button"
         );
-    fn dropping_activated_medkit_ends_use_without_floor_pickup() {
-        let (mut session, players, mut world, mut server, serial) = carried_medkit_fixture();
-        session.roles.insert(1, PlayerRole { role: role::CLASS_D, ..Default::default() });
-        let inv = session.inventories.as_mut().unwrap();
-        inv.select_serial(1, serial, &players, &mut world);
-        assert_eq!(inv.current(1), Some((serial, item::MEDKIT)));
-        session.medicines.configs.insert(
-            item::MEDKIT,
-            crate::medicines::Config {
-                use_time: 2.0, activation: 0.75, cancel_time: 0.5,
-                instant_heal: 0.0, ahp: 0.0, curve: None,
-                regen_duration: 0.0, regen_health: 0.0,
-            },
-        );
-        let mut use_msg = NetworkWriter::new();
-        use_msg.write_u8(0).write_u16(serial);
-        session.on_usable(1, use_msg.as_bytes(), &mut server, 0.0);
-        let mut drop_msg = NetworkWriter::new();
-        drop_msg.write_u16(serial).write_bool(false);
-        session.on_drop(1, drop_msg.as_bytes(), &players, &mut world, &mut server, 0.5);
-        assert_eq!(session.inventories.as_ref().unwrap().current(1), Some((serial, item::MEDKIT)));
-        session.update_medicines(&players, &mut world, &mut server, 1.0, 1.0, 0.0);
-        assert!(session.inventories.as_ref().unwrap().allow_holster(serial));
-        session.on_drop(1, drop_msg.as_bytes(), &players, &mut world, &mut server, 1.1);
-        assert!(session.inventories.as_ref().unwrap().items(1).is_empty());
-        assert!(session.pickup_views(&world).is_empty());
-        assert!(session.medicines.advance(&HashMap::new(), 2.1).is_empty());
-    }
-
-    #[test]
-    fn radio_controls_resume_after_the_item_use_block_clears() {
-        let mut session = pickup_session();
-        session.roles.insert(1, PlayerRole { role: role::CLASS_D, ..Default::default() });
-        let mut data = ItemData::default();
-        data.categories.insert(item::RADIO, crate::inventory::category::RADIO);
-        session.set_inventories(Inventories::new(data));
-        let mut players = Players::test_roster(&[(1, 10)]);
-        players.factory = crate::player::PlayerFactory::test_stub_with_strangled_effect();
-        let mut world = World::new();
-        let mut server = MirrorServer::new(sl_net::ServerConfig::default());
-        let inventory = session.inventories.as_mut().unwrap();
-        let serial = inventory.give(1, item::RADIO, 1, &players, &mut world, &mut server, 0.0).unwrap();
-        let msg = message_id(crate::item_states::RADIO_COMMAND);
-        assert!(session.on_item_state_message(1, msg, &[0]));
-        assert!(session.inventories.as_ref().unwrap().radio_state(serial).unwrap().enabled);
-        session.effects.enable(1, Status::Strangled, 5.0, 0.0, &players, &mut world);
-        assert!(session.effects.active(1, Status::Strangled, session.simulation_now));
-        assert!(session.on_item_state_message(1, msg, &[1]));
-        assert!(session.inventories.as_ref().unwrap().radio_state(serial).unwrap().enabled);
-        session.effects.disable(1, Status::Strangled, &players, &mut world);
-        assert!(!session.effects.active(1, Status::Strangled, session.simulation_now));
-        assert!(session.on_item_state_message(1, msg, &[1]));
-        assert!(!session.inventories.as_ref().unwrap().radio_state(serial).unwrap().enabled);
-    }
-
-    #[test]
     }
 }

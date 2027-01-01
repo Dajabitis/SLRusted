@@ -3872,7 +3872,7 @@ mod tests {
     #[test]
     fn authored_door_crusher_only_hits_new_contacts_in_its_closing_window() {
         use crate::roles::role;
-        let mut template = roller_template(false);
+        let mut template = test_template();
         template.behaviours[0].settings.insert(
             "crusher".into(),
             serde_json::json!({
@@ -3904,6 +3904,20 @@ mod tests {
             radius: 0.25,
             height: 1.5,
         };
+        // A leaf whose exact state is its progress.
+        doors.doors.get_mut(&key).unwrap().anim = Some(DoorAnim {
+            open_time: 1.0,
+            close_time: 1.0,
+            panels: Vec::new(),
+            moveable_rest: [0.0; 3],
+            stator_rest: [0.0; 3],
+            drive_delta: [1.0, 0.0, 0.0],
+            min_dis: 0.0,
+            max_dis: 1.0,
+            interrupt: 0.0,
+            rest_is_open: false,
+            native: None,
+        });
         let mut players = [
             player(1, role::CLASS_D, [4.0, 1.1, 0.4]),
             player(2, role::SCP_173, [4.0, 1.1, 0.0]),
@@ -4334,7 +4348,7 @@ mod tests {
             let key = (id, 0);
             doors.change_lock_of(&mut world, key, lock::ADMIN_COMMAND, true);
             assert_eq!(
-                doors.server_interact(&mut world, &mut server, key, 0, false, false, 1.0),
+                doors.server_interact(&mut world, &mut server, key, 0, false, 1.0),
                 Interaction::Locked(id)
             );
             assert!(!doors.target_state(&world, key));

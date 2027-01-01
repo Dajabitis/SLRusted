@@ -1,5 +1,16 @@
 # Changelog
 
+## SCP-939, doors and items from the original's beta · unpublished, 2027-01-01
+
+- **SCP-939:** its focus and lunge move, turn and land as in the game, and its claws hit where they are seen to hit, not through walls. Its lunge ends when a wall is between it and the other players it could hit.
+- **Other SCPs:** SCP-3114's slap deals the game's damage and gives Hume Shield only for a kill. SCP-173 breaks the glass it runs into with Breakneck Speeds. SCP-049 cannot revive a body whose skin SCP-3114 took. Flamingos have the game's time to revive another one.
+- **Doors:** a closing door can crush a player; `crush_players: false` turns it off. A checkpoint shows the health of all its doors. Elevators that go back on their own do so, and the lever of the warhead has the game's pause.
+- **Items:** SCP-1344 tells others that they are seen only while they move or after they stay. SCP-1576 keeps its horn when dropped, and its warning reaches Overwatch. SCP-268, medicine, coins and the radio can be used and dropped when the game allows it. A charged Particle Disruptor still fires after it was dropped.
+- **Chaos:** the arriving car can run players over, and the barriers at the exit open for it. The Snake on the Chaos keycard is shown to spectators.
+- **Spawns:** a mini wave and those who escape arrive in the elevators on the surface, as in the game. Who still stands in such an elevator when it leaves for them dies.
+- **Rounds:** who was in Overwatch stays there in the next round; `persistent_overwatch: false` in `config_remoteadmin.txt` turns it off. The tickets that decide who becomes an SCP are kept in `ScpTickets.txt` after a restart.
+- Crushing doors, the returning elevators, the car, the barriers and the spawns in elevators need the `data` folder made again. Without that they stay as they were.
+
 ## Reload of LabAPI plugins · unpublished, 2027-01-01
 
 - After a reload Harmony could take a patch from the old copy of a plugin, which then stayed in memory and could still run. Every loaded copy has an id of its own now.
