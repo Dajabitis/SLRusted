@@ -1191,6 +1191,7 @@ fn apply_config_reload(
     if candidate.sharing != *sharing {
         *sharing = candidate.sharing.clone();
         if let Some(paths) = &admin_data.paths {
+            session.set_scp_tickets_file(Some(sharing.scp_tickets_file(&paths.config)));
             let moved = sharing.admin_paths(paths);
             admin_data.paths = Some(moved.clone());
             for e in admin_data.reload_paths(moved, next.admin.enable_whitelist, Utc::now()) {
@@ -3097,6 +3098,9 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         log_color(steps, ConsoleColor::Yellow);
     }
     session.set_persistent_overwatch(admin_data.permissions.persistent_overwatch());
+    if let Some(paths) = &admin_data.paths {
+        session.set_scp_tickets_file(Some(sharing.scp_tickets_file(&paths.config)));
+    }
     for w in admin_data.permissions.warnings() {
         log_color(w, ConsoleColor::Yellow);
     }
