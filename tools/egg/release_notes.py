@@ -30,7 +30,7 @@ def git(*args: str) -> str:
 
 def last_release(commit: str) -> str | None:
     """The newest release that `commit` comes after."""
-    tags = git("tag", "--list", "v*", "--merged", commit, "--sort=-creatordate").splitlines()
+    tags = git("tag", "--list", "[0-9]*", "--merged", commit, "--sort=-creatordate").splitlines()
     return tags[0] if tags else None
 
 
@@ -64,8 +64,8 @@ def nightly() -> str:
 def release(version: str, note: str) -> str:
     if not VERSION.fullmatch(version):
         sys.exit(f"{version!r} is not a version such as 2027.1.1-1")
-    if git("tag", "--list", f"v{version}"):
-        sys.exit(f"v{version} has been released already")
+    if git("tag", "--list", version):
+        sys.exit(f"{version} has been released already")
     before = last_release("HEAD")
     parts = [note.strip()] if note.strip() else []
     if before is None:
@@ -86,7 +86,7 @@ def mark(version: str, commit: str) -> None:
     lines = CHANGELOG.read_text(encoding="utf-8").split("\n")
     for index, line in enumerate(lines):
         if line.startswith("## ") and line[3:].strip() in released:
-            lines[index] = line.replace(UNPUBLISHED, f"· v{version},")
+            lines[index] = line.replace(UNPUBLISHED, f"· {version},")
     CHANGELOG.write_text("\n".join(lines), encoding="utf-8", newline="\n")
 
 

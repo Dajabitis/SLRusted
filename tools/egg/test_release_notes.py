@@ -38,14 +38,14 @@ class ReleaseNotes(unittest.TestCase):
     def test_a_release_lists_what_is_new_in_the_changelog(self):
         self.assertIn("needs a text", self.notes("release", "0.1.0"))
         self.assertTrue(self.notes("release", "0.1.0", "Hello").startswith("Hello\n"))
-        self.git("tag", "v0.1.0")
+        self.git("tag", "0.1.0")
         self.assertIn("nothing new", self.notes("release", "0.2.0"))
         self.assertIn("already", self.notes("release", "0.1.0", "Again"))
         self.assertIn("not a version", self.notes("release", "v0.2"))
         # The heading of the first got its version after the tag, which makes it no new change.
-        self.notes("mark", "0.1.0", "v0.1.0")
+        self.notes("mark", "0.1.0", "0.1.0")
         old = (self.root / "CHANGELOG.md").read_text(encoding="utf-8").removeprefix("# Changelog\n\n")
-        self.assertIn("## Old · v0.1.0, 2026-12-01", old)
+        self.assertIn("## Old · 0.1.0, 2026-12-01", old)
         self.commit("Add new", "## New · unpublished, 2026-12-02\n\n- New change.\n\n" + old)
         text = self.notes("release", "0.2.0", "Make a backup first.")
         self.assertTrue(text.startswith("Make a backup first.\n\n## New\n\n- New change.\n"))
@@ -57,15 +57,15 @@ class ReleaseNotes(unittest.TestCase):
         self.notes("mark", "0.1.0", released)
         text = (self.root / "CHANGELOG.md").read_text(encoding="utf-8")
         self.assertIn("## Later · unpublished, 2026-12-02", text)
-        self.assertIn("## Old · v0.1.0, 2026-12-01", text)
+        self.assertIn("## Old · 0.1.0, 2026-12-01", text)
 
     def test_nightly_lists_the_commits_since_the_release(self):
         self.git("tag", "nightly")
         self.assertIn("- Start", self.notes("nightly"))
-        self.git("tag", "v0.1.0")
+        self.git("tag", "0.1.0")
         self.commit("Fix doors", OLD)
         text = self.notes("nightly")
-        self.assertIn("## Changes since v0.1.0\n\n- Fix doors\n", text)
+        self.assertIn("## Changes since 0.1.0\n\n- Fix doors\n", text)
         self.assertNotIn("- Start", text)
         self.assertIn(self.git("rev-parse", "HEAD"), text)
 
