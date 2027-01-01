@@ -300,6 +300,7 @@ mod decontamination;
 mod deployment;
 pub mod dialogs;
 mod disarming;
+mod chaos_car_arrival;
 mod door_crusher;
 mod dummies;
 mod facility;
@@ -798,6 +799,7 @@ pub struct Session {
     scp953_admin_grapple_extra_time: Option<f32>,
     scp953_admin_infinite_essence: bool,
     chaoscar_params: Option<crate::chaoscar::ChaosCarParams>,
+    chaos_car_arrival: Option<crate::chaoscar::arrival::Arrival>,
     scp953: HashMap<ConnectionId, crate::scp953::Scp953>,
     scp953_serial_clock: u16,
     /// Serial and final fate of the round's finished grapples, for players who join later.
@@ -1140,6 +1142,7 @@ impl Session {
             scp953_admin_grapple_extra_time: None,
             scp953_admin_infinite_essence: false,
             chaoscar_params: None,
+            chaos_car_arrival: None,
             scp953: HashMap::new(),
             scp953_serial_clock: 0,
             scp953_finished: Vec::new(),
@@ -7357,6 +7360,9 @@ impl Session {
         );
         let log = match event {
             Some(respawn::Event::Trigger(wave)) => {
+                if wave == Wave::Chaos {
+                    self.start_chaos_car_arrival(now);
+                }
                 self.sync_ntf_flight(world, wave, now);
                 self.deadman.on_wave_spawned(wave.is_mini());
                 Some(format!("{wave:?} reinforcement wave incoming"))
@@ -8058,6 +8064,7 @@ impl Session {
         }
         logs.extend(self.update_round_end(world, server, now));
         logs.extend(self.update_waves(players, world, server, ready_clients, now));
+        self.tick_chaos_car_arrival(now);
         logs.extend(self.update_deadman(players, world, server, now, simulation_dt));
         logs.extend(self.update_cassie(players, world, server, ready_clients, now));
         self.drain_effect_changes(server, players);
