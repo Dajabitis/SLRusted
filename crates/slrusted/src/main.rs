@@ -5322,6 +5322,17 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                         Some(&players),
                         now,
                     );
+                    session.update_door_crushers(
+                        &mut doors,
+                        server_info
+                            .gameplay_config
+                            .as_ref()
+                            .is_none_or(|yaml| yaml.get_bool("crush_players", true)),
+                        &players,
+                        &mut world,
+                        &mut driver.mirror,
+                        now,
+                    );
                     session.process_thrown_keycard_contacts(
                         &mut world,
                         &mut driver.mirror,
