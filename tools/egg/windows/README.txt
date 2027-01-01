@@ -2,7 +2,9 @@ SLRusted for Windows
 
 An unofficial dedicated server for SCP: Secret Laboratory, not affiliated with Northwood Studios.
 Source: https://github.com/Dajabitis/SLRusted, a fork of https://github.com/klo344343/SLRusted.
-The Cargo workspace declares the license MIT OR Apache-2.0; the source has no separate license text.
+It is under the GNU GPL version 3, see LICENSE, with the additional permission for plugins in
+PLUGIN-EXCEPTION.md. You may run and change it without publishing anything. If you give it to others,
+give them its source too. The plugin interface in it is also under the MIT license, see LICENSE-MIT.txt.
 
 Only the server program is in here. It has no files of the game and no .NET part for plugins.
 

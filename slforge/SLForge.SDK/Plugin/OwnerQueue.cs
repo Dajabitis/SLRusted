@@ -58,7 +58,11 @@ internal sealed class OwnerQueue
                 work.Completion?.TrySetCanceled(work.Cancellation);
                 continue;
             }
-            try { work.Action(); work.Completion?.TrySetResult(); }
+            try
+            {
+                using (MethodCosts.Measure(PluginCosts.IsMeasured ? MethodCosts.NameOf(work.Action) : null)) work.Action();
+                work.Completion?.TrySetResult();
+            }
             catch(Exception ex) { error = ex; work.Completion?.TrySetException(ex); }
             return true;
         }

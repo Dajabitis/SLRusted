@@ -198,6 +198,14 @@ fn unload(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
     }
 }
 
+/// Three numbers. For a scale one is enough: it is every side's.
+fn part_vector(part: TransformPart, args: &[&str]) -> Option<[f32; 3]> {
+    match (part, args) {
+        (TransformPart::Scale, [all]) => vector(&[*all; 3]),
+        _ => vector(args),
+    }
+}
+
 fn vector(args: &[&str]) -> Option<[f32; 3]> {
     let [x, y, z] = args else { return None };
     let number = |a: &str| a.parse().ok().filter(|v: &f32| v.is_finite());
@@ -316,7 +324,8 @@ fn transform(part: TransformPart, args: &[&str], sender: &Sender, ctx: &mut Ctx)
                     "add" | "a" => (true, rest),
                     _ => (false, args),
                 };
-                let value = vector(numbers).ok_or("Usage: set <x> <y> <z>, or add <x> <y> <z>")?;
+                let value = part_vector(part, numbers)
+                    .ok_or("Usage: set <x> <y> <z>, or add <x> <y> <z>")?;
                 Some((value, relative))
             }
         };
@@ -385,13 +394,24 @@ fn tool_gun(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn every_subcommand_has_its_permission() {
-        let names: Vec<String> = super::subcommands()
+        let names: Vec<String> = subcommands()
             .all()
             .iter()
             .map(|command| command.name.to_string())
             .collect();
         assert_eq!(names, sl_admin::perm::MAP_EDITOR_COMMANDS);
+    }
+
+    #[test]
+    fn one_number_scales_every_side() {
+        let read = |part, text: &str| part_vector(part, &text.split(' ').collect::<Vec<_>>());
+        assert_eq!(read(TransformPart::Scale, "0.2"), Some([0.2; 3]));
+        assert_eq!(read(TransformPart::Scale, "1 2 3"), Some([1.0, 2.0, 3.0]));
+        assert_eq!(read(TransformPart::Scale, "big"), None);
+        assert_eq!(read(TransformPart::Position, "0.2"), None);
     }
 }

@@ -131,8 +131,13 @@ impl SyncList {
     }
 
     /// Applies a change and records it for the next delta.
-    pub fn apply(&mut self, change: ListChange) {
+    /// Returns false for an index outside the list without changing the state.
+    pub fn apply(&mut self, change: ListChange) -> bool {
         match &change {
+            ListChange::Insert(i, _) if *i as usize > self.items.len() => return false,
+            ListChange::RemoveAt(i) | ListChange::Set(i, _) if *i as usize >= self.items.len() => {
+                return false;
+            }
             ListChange::Add(item) => self.items.push(item.clone()),
             ListChange::Clear => self.items.clear(),
             ListChange::Insert(i, item) => self.items.insert(*i as usize, item.clone()),
@@ -142,6 +147,7 @@ impl SyncList {
             ListChange::Set(i, item) => self.items[*i as usize] = item.clone(),
         }
         self.changes.push(change);
+        true
     }
 
     /// Replaces the items without recording changes, like adding to a list nobody observes yet
@@ -478,6 +484,20 @@ pub fn serialize_server(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_list_retains_items_and_deltas_when_a_change_is_out_of_range() {
+        let mut list = SyncList::default();
+        assert!(list.apply(ListChange::Insert(0, vec![1])));
+        let before = list.clone();
+        assert!(!list.apply(ListChange::Insert(2, vec![2])));
+        assert!(!list.apply(ListChange::RemoveAt(1)));
+        assert!(!list.apply(ListChange::Set(1, vec![2])));
+        assert_eq!(list, before);
+        assert!(list.apply(ListChange::Set(0, vec![2])));
+        assert!(list.apply(ListChange::RemoveAt(0)));
+        assert!(list.items().is_empty());
+    }
 
     fn toy() -> ComponentState {
         // AdminToyBase (5 SyncVars) <- PrimitiveObjectToy (3 SyncVars).

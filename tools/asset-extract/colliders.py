@@ -58,6 +58,44 @@ def _transform_of(go):
     return None
 
 
+KEYCARD_BUTTON_SCRIPTS = {
+    "Interactables.Interobjects.DoorButtons.KeycardButton",
+    "Interactables.Interobjects.DoorButtons.CheckpointKeycardButton",
+}
+
+
+def keycard_reader_id(ex, go, identity_source: str | None) -> int | None:
+    """Only stock KeycardButton on the collider's exact GameObject and its own door."""
+    if identity_source is None:
+        return None
+    ids = []
+    for component in go.m_Component:
+        reader = component.component.deref()
+        if reader.type.name != "MonoBehaviour" or ex.script_name(reader) not in KEYCARD_BUTTON_SCRIPTS:
+            continue
+        tree = ex.typetree(reader, ex.script_name(reader))
+        if tree is None or not _has_pptr(tree.get("Target")):
+            return None
+        target = ex.pptr(reader, tree["Target"]).deref()
+        if target.type.name != "MonoBehaviour":
+            return None
+        target_game_object = ex.game_object(target)
+        if target_game_object is None:
+            return None
+        identities = [
+            c.component.deref() for c in target_game_object.m_Component
+            if c.component.deref().type.name == "MonoBehaviour"
+            and ex.script_name(c.component.deref()) == "Mirror.NetworkIdentity"
+        ]
+        if len(identities) != 1 or _key(identities[0]) != identity_source:
+            return None
+        collider_id = tree.get("ColliderId")
+        if type(collider_id) is not int or not 0 <= collider_id <= 255:
+            return None
+        ids.append(collider_id)
+    return ids[0] if len(ids) == 1 else None
+
+
 def seasonal_clutter_holders(ex, root_go, holiday_values: set) -> set:
     """Keys of the GameObjects whose subtree `ClutterSpawner` destroys on a normal (no-holiday) map.
 
@@ -237,16 +275,21 @@ class _Collector:
         })
         return len(self.terrains) - 1
 
-    def prefab(self, root_go, enabled_colliders=(), attachments=None, excluded=(), forced=None) -> list[dict]:
+    def prefab(self, root_go, enabled_colliders=(), attachments=None, excluded=(), forced=None, clutter_marks=None) -> list[dict]:
         out = []
         inactive_out = []
         attachments = attachments or {}
         excluded = set(excluded)
         forced = forced or {}
+        clutter_marks = clutter_marks or {}
 
-        def walk(go, key, path: str, matrix, active: bool, identity: tuple[str, str] | None, conditions=(), force_tag=None, inactive: bool = False):
+        def walk(go, key, path: str, matrix, active: bool, identity: tuple[str, str] | None, conditions=(), force_tag=None, inactive: bool = False, clutter_source=None):
             if key in excluded:
                 return
+            if key in clutter_marks:
+                if clutter_source is not None:
+                    raise ValueError("nested clutter target")
+                clutter_source = clutter_marks[key]
             mask = attachments.get(key)
             if mask is not None:
                 conditions = (*conditions, mask)
@@ -287,8 +330,14 @@ class _Collector:
                     "identity": identity[0] if identity else None,
                     "path": path,
                 }
+                if clutter_source is not None:
+                    entry["_clutter_target_source"] = clutter_source
                 if identity is not None:
                     entry["identity_source"] = identity[1]
+                    if not entry["trigger"]:
+                        keycard_reader = keycard_reader_id(self.ex, go, identity[1])
+                        if keycard_reader is not None:
+                            entry["keycard_reader"] = keycard_reader
                 # The Chaos vehicle's trigger moves with CIVanArrive. The server does not
                 # simulate that animator, so its authored pose must never become a static kill zone.
                 if pit_killer and entry["trigger"] and "/CIVanArrive/" not in path:
@@ -330,7 +379,7 @@ class _Collector:
                 child_go = child.m_GameObject.read()
                 key = child.m_GameObject.deref()
                 walk(child_go, (key.assets_file.name, key.path_id), f"{path}/{child_go.m_Name}",
-                     _mul(matrix, _trs(child)), active, identity, conditions, force_tag, inactive)
+                     _mul(matrix, _trs(child)), active, identity, conditions, force_tag, inactive, clutter_source)
 
         root_transform = next(
             c.component.read() for c in root_go.m_Component
@@ -363,6 +412,8 @@ class _Collector:
             if not idxs:
                 continue
             twin = out[idxs.pop(0)]
+            if twin.get("_clutter_target_source") != e.get("_clutter_target_source"):
+                raise ValueError(f"clutter ancestry changes across duplicate collider {root_go.m_Name}: {twin['path']} vs {e['path']}")
             twin["path"] = e["path"]
             if "identity" in e:
                 twin["identity"] = e["identity"]
@@ -510,9 +561,14 @@ def extract_colliders(ex, schema: dict) -> dict:
     holiday_values = _holiday_values(schema)
     prefabs: dict[str, list[dict]] = {}
     connector_walls: dict[str, dict] = {}
+    from clutter_conflicts import room_blockers, connector_targets, bind_targets
+    clutter_conflicts = {"room_blockers": {}, "connector_targets": {}, "unresolved_connectors": []}
     for key, go in ex.room_game_objects.items():
         excluded = seasonal_clutter_holders(ex, go, holiday_values)
         prefabs[f"room:{key}"] = collector.prefab(go, excluded=excluded)
+        blockers = room_blockers(ex, go)
+        if blockers:
+            clutter_conflicts["room_blockers"][f"room:{key}"] = blockers
     for name, go in ex.connector_game_objects.items():
         panels = wallable_connector_panels(ex, go)
         if panels is not None:
@@ -522,7 +578,19 @@ def extract_colliders(ex, schema: dict) -> dict:
                 "back_origin": panels["back_origin"],
             }
         else:
-            prefabs[f"connector:{name}"] = collector.prefab(go)
+            try:
+                marks, targets = connector_targets(ex, go)
+                rows = collector.prefab(go, clutter_marks=marks)
+                bound = bind_targets(rows, targets)
+            except ValueError as error:
+                # Ambiguous ancestry must never authorize removal. Keep original
+                # static geometry and report unsupported exact metadata.
+                clutter_conflicts["unresolved_connectors"].append({"prefab": name, "reason": str(error)})
+                rows = collector.prefab(go)
+                bound = []
+            prefabs[f"connector:{name}"] = rows
+            if bound:
+                clutter_conflicts["connector_targets"][f"connector:{name}"] = bound
     for name, go in ex.structure_game_objects.items():
         prefabs[f"structure:{name}"] = collector.prefab(go)
     for name, go in ex.chamber_game_objects.items():
@@ -593,6 +661,7 @@ def extract_colliders(ex, schema: dict) -> dict:
         "terrains": collector.terrains,
         "prefabs": prefabs,
         "connector_walls": connector_walls,
+        "clutter_conflicts": clutter_conflicts,
         "primitive_meshes": primitive_meshes,
         "failures": collector.failures,
         "empty_meshes": collector.empty_meshes,

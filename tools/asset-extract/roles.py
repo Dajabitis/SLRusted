@@ -161,6 +161,8 @@ def _movement(ex, obj, ref) -> dict | None:
         out["step_offset"] = cc_tree.get("StepOffset", 0.3)
         out["slope_limit"] = cc_tree.get("SlopeLimit", 45.0)
         out["skin_width"] = cc_tree.get("SkinWidth", 0.08)
+        if "CameraOffset" in cc_tree:
+            out["camera_offset"] = cc_tree["CameraOffset"]
         center = cc_tree.get("Center")
         if center is not None:
             out["controller_center"] = _vec(center)

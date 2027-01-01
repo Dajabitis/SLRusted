@@ -158,13 +158,18 @@ impl EventQueue {
     ) -> usize {
         let mut delivered = 0;
         let mut deferred = VecDeque::new();
-        while let Some(event) = lane.pop_front() {
+        // Once the delivery budget is spent, leave the untouched tail in place.
+        // Future events visited before that point are restored ahead of it in their original order.
+        while delivered < max_events {
+            let Some(event) = lane.pop_front() else {
+                break;
+            };
             let now = match event.domain {
                 ClockDomain::Wall => wall_now,
                 ClockDomain::Network => network_now,
                 ClockDomain::Simulation => sim_now,
             };
-            if event.arrival > now || delivered == max_events {
+            if event.arrival > now {
                 deferred.push_back(event);
                 continue;
             }
@@ -511,6 +516,74 @@ mod tests {
         assert_eq!(delivered, 1);
         assert_eq!(out[0].system, SystemId::new(2));
         assert_eq!(events.len(), 1);
+    }
+
+    #[test]
+    fn quota_preserves_the_unvisited_tail_and_deferred_event_order() {
+        let mut events = EventQueue::new(4);
+        for (id, when) in [(1, 20), (2, 10), (3, 10), (4, 20)] {
+            events
+                .push(
+                    SystemId::new(id),
+                    ClockDomain::Wall,
+                    Timestamp::from_nanos(when),
+                    id.into(),
+                )
+                .unwrap();
+        }
+        let mut out = Vec::new();
+        let mut sequence = 0;
+        let now = Timestamp::from_nanos(10);
+        assert_eq!(
+            events.drain(
+                0,
+                now,
+                Timestamp::ZERO,
+                Timestamp::ZERO,
+                &mut sequence,
+                &mut out
+            ),
+            0
+        );
+        assert_eq!(events.len(), 4);
+        assert_eq!(
+            events.drain(
+                1,
+                now,
+                Timestamp::ZERO,
+                Timestamp::ZERO,
+                &mut sequence,
+                &mut out
+            ),
+            1
+        );
+        assert_eq!(out[0].system, SystemId::new(2));
+        assert_eq!(
+            events.events.iter().map(|e| e.system).collect::<Vec<_>>(),
+            vec![SystemId::new(1), SystemId::new(3), SystemId::new(4)]
+        );
+        let later = Timestamp::from_nanos(20);
+        assert_eq!(
+            events.drain(
+                3,
+                later,
+                Timestamp::ZERO,
+                Timestamp::ZERO,
+                &mut sequence,
+                &mut out
+            ),
+            3
+        );
+        assert_eq!(
+            out.iter().map(|d| d.system).collect::<Vec<_>>(),
+            vec![
+                SystemId::new(2),
+                SystemId::new(1),
+                SystemId::new(3),
+                SystemId::new(4)
+            ]
+        );
+        assert!(events.is_empty());
     }
 
     #[test]

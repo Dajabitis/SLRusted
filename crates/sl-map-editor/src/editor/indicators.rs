@@ -34,6 +34,7 @@ pub fn of(body: &Body, frames: &[Transform], scale: Vec3, catalog: &Catalog) -> 
                 smoothing: SMOOTHING,
                 hidden: false,
                 parent: None,
+                local: None,
                 is_static: false,
             });
         };

@@ -203,7 +203,10 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args> {
 fn help() {
     println!("{}", "SLRusted".bold().cyan());
     for (command, text) in [
-        ("build", "build the server"),
+        (
+            "build",
+            "build the server, and the plugin host if installed",
+        ),
         ("build-run", "build the server, then start it (default)"),
         ("run", "start the server that was built last time"),
         (
@@ -254,6 +257,7 @@ fn build(root: &Path, profile: Profile, jobs: usize) -> Result<()> {
     println!("{} {}\n", "Configuration".dimmed(), profile.name().bold());
     step("Build");
     compile(root, profile, jobs)?;
+    update_plugin_host(root, jobs)?;
     let binary = profile.binary(root);
     let size = fs::metadata(&binary).with_context(|| format!("Missing {}", binary.display()))?;
     let path = binary.strip_prefix(root).unwrap_or(&binary);
@@ -337,8 +341,8 @@ fn package(root: &Path, jobs: usize) -> Result<()> {
     let extract = stage.join("extract");
     // Stays between packages, so it is only as new as its last change.
     let extractor = root.join("target/schema-extract");
-    let host = "slforge/greenfield/SLForge.Host.Game";
-    let bridge = "slforge/labapi/SLForge.LabApi";
+    let host = HOST;
+    let bridge = BRIDGE;
 
     step("Build");
     let mut cargo = Command::new("cargo");
@@ -363,22 +367,19 @@ fn package(root: &Path, jobs: usize) -> Result<()> {
     copy_files(&egg, &stage, |name| {
         name.ends_with(".sh") && name != "egg-install.sh"
     })?;
-    copy_files(&egg, &stage, |name| name == "LICENSE-NOTICE.txt")?;
+    write_license(root, &stage, &egg.join("LICENSE-NOTICE.txt"))?;
     write_notices(root, System::Linux, &stage.join("THIRD-PARTY-NOTICES.txt"))?;
     let parts = stage.join("package");
     copy_files(&egg, &parts, |name| name.ends_with(".toml"))?;
-    let output = "bin/Release/net10.0";
-    let needed = |name: &str| name.ends_with(".dll") || name.ends_with(".json");
+    let output = MANAGED_OUTPUT;
     let runtime = parts.join("runtime");
-    copy_files(&root.join(host).join(output), &runtime, needed)?;
+    copy_files(&root.join(host).join(output), &runtime, in_host)?;
     let host_pack = dotnet_pack("Microsoft.NETCore.App.Host.linux-x64")?;
     let nethost = host_pack.join("runtimes/linux-x64/native/libnethost.so");
     copy_file(&nethost, &runtime.join("libnethost.so"))?;
     stage_dotnet(&parts.join("dotnet"))?;
     let labapi = parts.join("LabApi");
-    copy_files(&root.join(bridge).join(output), &labapi, |name| {
-        name.ends_with(".dll") || name == "plugin.json"
-    })?;
+    copy_files(&root.join(bridge).join(output), &labapi, in_bridge)?;
 
     let archive = zip(&stage, &dist.join("slrusted.zip"))?;
     copy_files(&egg, &dist, |name| name == "egg-slrusted.json")?;
@@ -417,6 +418,7 @@ fn package_windows(root: &Path, jobs: usize) -> Result<()> {
         &system.binary(root, Profile::Release),
         &stage.join("slrusted.exe"),
     )?;
+    write_license(root, &stage, &root.join("tools/egg/windows/README.txt"))?;
     write_notices(root, system, &stage.join("THIRD-PARTY-NOTICES.txt"))?;
     let archive = zip(&stage, &dist.join("slrusted-windows.zip"))?;
     println!(
@@ -447,6 +449,67 @@ fn zip(stage: &Path, archive: &Path) -> Result<PathBuf> {
     }
     fs::remove_dir_all(stage)?;
     Ok(archive.to_owned())
+}
+
+const HOST: &str = "slforge/greenfield/SLForge.Host.Game";
+/// Where people find the source of a package.
+const SOURCE: &str = "https://github.com/Dajabitis/SLRusted";
+const BRIDGE: &str = "slforge/labapi/SLForge.LabApi";
+const MANAGED_OUTPUT: &str = "bin/Release/net10.0";
+
+/// The files a server needs of the built plugin host.
+fn in_host(name: &str) -> bool {
+    name.ends_with(".dll") || name.ends_with(".json")
+}
+
+/// The files a server needs of the built LabAPI bridge.
+fn in_bridge(name: &str) -> bool {
+    name.ends_with(".dll") || name == "plugin.json"
+}
+
+/// Builds the plugin host and the LabAPI bridge again where they are installed: a server refuses a
+/// host of another version, and then no plugin runs. Without them .NET is not needed.
+fn update_plugin_host(root: &Path, jobs: usize) -> Result<()> {
+    let slforge = root.join(APP_FOLDER).join("SLForge");
+    let mut installed = Vec::new();
+    let runtime = slforge.join("runtime");
+    if runtime.join("SLForge.Host.Game.dll").is_file() {
+        installed.push((HOST, runtime));
+    }
+    if let Ok(ports) = fs::read_dir(slforge.join("plugins")) {
+        for port in ports.flatten() {
+            let bridge = port.path().join("LabApi");
+            if bridge.join("SLForge.LabApi.dll").is_file() {
+                installed.push((BRIDGE, bridge));
+            }
+        }
+    }
+    let threads = format!("-m:{jobs}");
+    for project in [HOST, BRIDGE] {
+        if installed.iter().any(|(wanted, _)| *wanted == project) {
+            dotnet(root, &["build", project, "-c", "Release", &threads])
+                .with_context(|| format!("{project} was not built"))?;
+        }
+    }
+    let stage = root.join("target/plugin-host");
+    for (project, folder) in &installed {
+        if stage.exists() {
+            fs::remove_dir_all(&stage)?;
+        }
+        let output = root.join(project).join(MANAGED_OUTPUT);
+        let wanted = if *project == HOST { in_host } else { in_bridge };
+        copy_files(&output, &stage, wanted)?;
+        // Moved over the old files, as a server that runs may still have those open.
+        for file in fs::read_dir(&stage)? {
+            let file = file?;
+            fs::rename(file.path(), folder.join(file.file_name()))
+                .with_context(|| format!("Failed to update {}", folder.display()))?;
+        }
+    }
+    if !installed.is_empty() {
+        done("Plugin host and LabAPI bridge updated");
+    }
+    Ok(())
 }
 
 /// The C# projects, and the schema extractor as one program that needs no .NET.
@@ -513,6 +576,40 @@ fn copy_files(from: &Path, to: &Path, wanted: impl Fn(&str) -> bool) -> Result<(
     if copied == 0 {
         bail!("Nothing to copy from {}", from.display());
     }
+    Ok(())
+}
+
+/// The license of the server, and `notice` with where the source of this build is, as the GPL asks for.
+fn write_license(root: &Path, stage: &Path, notice: &Path) -> Result<()> {
+    copy_files(root, stage, |name| {
+        name == "LICENSE" || name == "PLUGIN-EXCEPTION.md"
+    })?;
+    let sdk = root.join("slforge/SLForge.SDK/LICENSE");
+    copy_file(&sdk, &stage.join("LICENSE-MIT.txt"))?;
+    let git = |args: &[&str]| -> Result<String> {
+        let output = Command::new("git").current_dir(root).args(args).output()?;
+        if !output.status.success() {
+            bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+    let commit = git(&["rev-parse", "HEAD"]).context("The source of the package is unknown")?;
+    let changed = if git(&["status", "--porcelain"])?.is_empty() {
+        ""
+    } else {
+        "\nIt was built with changes that are not there. Do not give it to others without them."
+    };
+    // A fork that builds on GitHub has its own.
+    let source = match (env::var("GITHUB_SERVER_URL"), env::var("GITHUB_REPOSITORY")) {
+        (Ok(server), Ok(repository)) => format!("{server}/{repository}"),
+        _ => SOURCE.to_owned(),
+    };
+    let text = fs::read_to_string(notice)?;
+    let name = notice.file_name().context("The notice has no name")?;
+    fs::write(
+        stage.join(name),
+        format!("{text}\nSource of this build: {source}/tree/{commit}{changed}\n"),
+    )?;
     Ok(())
 }
 

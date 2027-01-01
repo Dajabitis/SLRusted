@@ -52,7 +52,11 @@ namespace LabApi.Events
                     string? outer = Logger.Running;
                     Logger.Running = plugin;
                     Task work;
-                    try { work = handler(args) ?? Task.CompletedTask; }
+                    try
+                    {
+                        using (UnityEngine.PluginMeter.Measure(plugin, UnityEngine.PluginMeter.Describe(handler.Method)))
+                            work = handler(args) ?? Task.CompletedTask;
+                    }
                     finally { Logger.Running = outer; }
                     await work;
                 }

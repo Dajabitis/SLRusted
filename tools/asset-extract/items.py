@@ -330,6 +330,58 @@ def magazine_clutter_policy(ex, module, fields: dict) -> dict | None:
     return {"requires_empty": gates.pop()}
 
 
+def shotgun_shell_clutter(ex, pump, fields: dict, sub_by_path: dict) -> list[list[int]] | None:
+    """Project only validated, unconditional shell-ejection callbacks, one row per slot."""
+    events = fields.get("_serverOnShellEjected")
+    barrels = fields.get("_numberOfBarrels")
+    if type(barrels) is not int or barrels <= 0 or not isinstance(events, list) or len(events) != barrels:
+        return None
+
+    slots = []
+    for event in events:
+        calls = (event.get("m_PersistentCalls") or {}).get("m_Calls") if isinstance(event, dict) else None
+        if not isinstance(calls, list):
+            return None
+        callbacks = []
+        for call in calls:
+            if not isinstance(call, dict):
+                return None
+            if call.get("m_CallState") == 0:  # UnityEventCallState.Off.
+                continue
+            if (
+                call.get("m_CallState") not in (1, 2)
+                or call.get("m_Mode") != 1  # PersistentListenerMode.Void.
+                or call.get("m_MethodName") != "ServerDropClutter"
+            ):
+                return None
+            target = _deref_safe(ex, pump, call.get("m_Target"))
+            if target is None:
+                return None
+            entry = sub_by_path.get((target.assets_file.name, target.path_id))
+            if entry is None:
+                return None
+            index, script, _ = entry
+            if type(index) is not int or not 0 <= index <= 255 or not script.endswith(".ClutterDroppingModule"):
+                return None
+            module = ex.typetree(target, script)
+            if module is None or module.get("_attachmentOverrides") != []:
+                return None
+            template_ref = _deref_safe(ex, target, module.get("_template"))
+            if template_ref is None:
+                return None
+            template_script = ex.script_name(template_ref)
+            if not template_script.endswith(".DroppedMagazineClutter"):
+                return None
+            template = ex.typetree(template_ref, template_script) or {}
+            # The stock shell prefab uses the shell spawnpoint and does not
+            # gate the effect on the number of live rounds in the tube.
+            if template.get("<SpawnpointType>k__BackingField") != 1 or template.get("_doubleCheckNoAmmo") not in (0, False):
+                return None
+            callbacks.append(index)
+        slots.append(callbacks)
+    return slots
+
+
 def _subcomponents(ex, reader, tree) -> tuple[list[dict], list[dict], int | None]:
     refs = tree.get("<AllSubcomponents>k__BackingField") or []
     root_script = ex.script_name(reader)
@@ -409,6 +461,11 @@ def _subcomponents(ex, reader, tree) -> tuple[list[dict], list[dict], int | None
                 fields.get("<AttachmentOverrides>k__BackingField") or [],
             ):
                 o["<Settings>k__BackingField"]["tracer"] = tracer(raw.get("<Settings>k__BackingField"))
+
+        elif script.endswith(".PumpActionModule"):
+            shell_targets = shotgun_shell_clutter(ex, sub, fields, sub_by_path)
+            if shell_targets is not None:
+                plain["server_shell_clutter"] = shell_targets
 
         elif script.endswith(".ClutterDroppingModule"):
             policy = magazine_clutter_policy(ex, sub, fields)

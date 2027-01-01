@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Reflection;
+using UnityEngine;
 
 namespace MEC;
 
@@ -28,7 +30,7 @@ public class Timing
 {
     public const float WaitForOneFrame = float.NegativeInfinity;
 
-    private sealed class Coroutine(long id, IEnumerator<float> steps, string? tag)
+    private sealed class Coroutine(long id, IEnumerator<float> steps, string? tag, MemberInfo code)
     {
         public readonly long Id = id;
         public readonly string? Tag = tag;
@@ -36,6 +38,10 @@ public class Timing
         public float Until = float.NegativeInfinity;
         public Func<bool>? Condition;
         public bool Paused, Ended, Running;
+        private readonly string? _plugin = PluginMeter.NameOf(code);
+        private readonly string _name = PluginMeter.Describe(code);
+
+        public PluginMeter.Turn Measure() => PluginMeter.Measure(_plugin, _name);
     }
 
     private static readonly long Start = Stopwatch.GetTimestamp();
@@ -74,7 +80,11 @@ public class Timing
 
     private static bool Try(Func<bool> condition, Coroutine coroutine)
     {
-        try { return condition(); }
+        try
+        {
+            using (coroutine.Measure())
+                return condition();
+        }
         catch (Exception e)
         {
             End(coroutine);
@@ -90,7 +100,10 @@ public class Timing
         coroutine.Running = true;
         try
         {
-            if (coroutine.Steps.MoveNext())
+            bool goesOn;
+            using (coroutine.Measure())
+                goesOn = coroutine.Steps.MoveNext();
+            if (goesOn)
             {
                 float until = coroutine.Steps.Current;
                 // A NaN comes from the waits below.
@@ -136,11 +149,15 @@ public class Timing
     public static CoroutineHandle RunCoroutine(IEnumerator<float> coroutine) => RunCoroutine(coroutine, Segment.Update, null!);
     public static CoroutineHandle RunCoroutine(IEnumerator<float> coroutine, string tag) => RunCoroutine(coroutine, Segment.Update, tag);
     public static CoroutineHandle RunCoroutine(IEnumerator<float> coroutine, Segment segment) => RunCoroutine(coroutine, segment, null!);
-    public static CoroutineHandle RunCoroutine(IEnumerator<float> coroutine, Segment segment, string tag)
+    public static CoroutineHandle RunCoroutine(IEnumerator<float> coroutine, Segment segment, string tag) =>
+        Run(coroutine, tag, coroutine?.GetType());
+
+    /// <param name="code">What of the plugin it runs.</param>
+    private static CoroutineHandle Run(IEnumerator<float>? coroutine, string? tag, MemberInfo? code)
     {
-        if (coroutine == null)
+        if (coroutine is null || code is null)
             return default;
-        Coroutine started = new(++_lastId, coroutine, tag);
+        Coroutine started = new(++_lastId, coroutine, tag, code);
         Active.Add(started);
         ById.Add(started.Id, started);
         // Another coroutine can start this one before it yields its own wait.
@@ -150,8 +167,8 @@ public class Timing
         return new CoroutineHandle { Id = started.Id };
     }
 
-    public static CoroutineHandle CallDelayed(float delay, Action action) => RunCoroutine(Delayed(delay, action));
-    public static CoroutineHandle CallDelayed(float delay, Segment segment, Action action) => RunCoroutine(Delayed(delay, action), segment);
+    public static CoroutineHandle CallDelayed(float delay, Action action) => Run(Delayed(delay, action), null, action.Method);
+    public static CoroutineHandle CallDelayed(float delay, Segment segment, Action action) => CallDelayed(delay, action);
 
     private static IEnumerator<float> Delayed(float delay, Action action)
     {
@@ -160,9 +177,9 @@ public class Timing
     }
 
     public static CoroutineHandle CallPeriodically(float timeframe, float period, Action action, Action? onDone = null) =>
-        RunCoroutine(Periodic(timeframe, period, action, onDone));
+        Run(Periodic(timeframe, period, action, onDone), null, action.Method);
     public static CoroutineHandle CallContinuously(float timeframe, Action action, Action? onDone = null) =>
-        RunCoroutine(Periodic(timeframe, 0, action, onDone));
+        Run(Periodic(timeframe, 0, action, onDone), null, action.Method);
 
     private static IEnumerator<float> Periodic(float timeframe, float period, Action action, Action? onDone)
     {
@@ -197,6 +214,15 @@ public class Timing
     }
 
     public static int KillCoroutines() => Each(_ => true, End);
+
+    /// <summary>Ends them all, when the plugins go. No update comes any more that would drop the ended ones.</summary>
+    internal static void Clear()
+    {
+        KillCoroutines();
+        Active.Clear();
+        _condition = null;
+    }
+
     public static int KillCoroutines(CoroutineHandle handle)
     {
         if (!ById.TryGetValue(handle.Id, out Coroutine? found))

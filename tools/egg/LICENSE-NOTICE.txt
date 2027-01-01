@@ -1,7 +1,11 @@
 SLRusted is an unofficial project, not affiliated with Northwood Studios.
 
-It is a fork of https://github.com/klo344343/SLRusted. The Cargo workspace declares the license
-MIT OR Apache-2.0; the source has no separate license text.
+It is a fork of https://github.com/klo344343/SLRusted.
+
+The server and package/runtime are under the GNU GPL version 3, see LICENSE, with the additional
+permission for plugins in PLUGIN-EXCEPTION.md. SLForge.SDK.dll and package/LabApi are under the MIT
+license, see LICENSE-MIT.txt. Plugins may have any license. You may run and change the server without
+publishing anything. If you give it to others, give them its source too.
 
 This package holds no files of the game. The assemblies in package/LabApi that are named like the
 game's or LabAPI's are our own code. install.sh downloads the SCP:SL dedicated server from Steam and

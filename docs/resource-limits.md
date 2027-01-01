@@ -2,7 +2,7 @@
 
 > **Alpha 5:** The sparse fragment storage, expiry without disconnect, immediate
 > owner cleanup and unbounded receive loop described below are historical.
-> See [owner UDP and worker limits](ALPHA5-OWNER-UDP-PROVENANCE.md#receive-limits-at-4b0e7de0)
+> See [owner UDP and worker limits](archive/pb1/ALPHA5-OWNER-UDP-PROVENANCE.md#receive-limits-at-4b0e7de0)
 > for the current paths and the limits of the evidence.
 
 # Network resource limits

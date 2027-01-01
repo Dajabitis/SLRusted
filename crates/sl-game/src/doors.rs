@@ -3531,6 +3531,48 @@ impl Doors {
         Interaction::AirlockAlarm(controller.0)
     }
 
+    /// Only the owner-side physics reader contact path calls this. Revalidate
+    /// the addressed door, reader ID, permissions, lock bits and ordinary
+    /// interaction gates; do not model a remote player click.
+    pub(crate) fn thrown_keycard_contact(
+        &mut self,
+        world: &mut World,
+        server: &mut MirrorServer,
+        net_id: u32,
+        collider_id: u8,
+        permissions: u16,
+        now: f64,
+    ) -> Interaction {
+        let Some(component) = self.templates.get(&net_id).and_then(|template| {
+            template
+                .behaviours
+                .iter()
+                .position(|b| b.door.is_some() && !b.path.contains('/'))
+        }) else {
+            return Interaction::Ignored;
+        };
+        let key = (net_id, component);
+        let owns_reader = self.colliders_by_door.contains_key(&(net_id, collider_id))
+            || self.colliders.get(&net_id).is_some_and(|colliders| {
+                colliders.iter().any(|c| c.component == component && c.id == collider_id)
+            });
+        if world.get(net_id).is_none()
+            || !owns_reader
+            || !self.get_var(world, net_id, component, "ActiveLocks")
+                .is_some_and(|locks| locks == [0, 0])
+            || !self.allows_activation(world, key)
+        {
+            return Interaction::Ignored;
+        }
+        let Some(door) = self.doors.get(&key) else {
+            return Interaction::Ignored;
+        };
+        if !check_permissions(door.permissions, door.require_all, permissions) {
+            return Interaction::Denied(net_id);
+        }
+        self.server_interact(world, server, key, permissions, false, now)
+    }
+
     /// `DoorVariant.ServerInteract`.
     #[allow(clippy::too_many_arguments)]
     fn server_interact(
@@ -3785,6 +3827,36 @@ mod tests {
         world.get_mut(id).unwrap().components[0]
             .state_mut()
             .sync_vars = vars;
+    }
+
+    #[test]
+    fn thrown_card_preserves_registered_reader_permissions_and_locks() {
+        let (mut doors, mut world, id, key) = fixture();
+        doors.doors.get_mut(&key).unwrap().kind = Kind::Basic;
+        doors.doors.get_mut(&key).unwrap().permissions = 4;
+        doors.colliders_by_door.insert((id, 11), [0.0; 3]);
+        let mut server = MirrorServer::new(ServerConfig::default());
+        assert_eq!(
+            doors.thrown_keycard_contact(&mut world, &mut server, id, 99, 4, 0.0),
+            Interaction::Ignored
+        );
+        assert_eq!(
+            doors.thrown_keycard_contact(&mut world, &mut server, id, 11, 1, 0.0),
+            Interaction::Denied(id)
+        );
+        assert!(!doors.target_state(&world, key));
+        doors.change_lock(&mut world, id, lock::SPECIAL_DOOR_FEATURE, true);
+        assert_eq!(
+            doors.thrown_keycard_contact(&mut world, &mut server, id, 11, 4, 0.0),
+            Interaction::Ignored
+        );
+        assert!(!doors.target_state(&world, key));
+        doors.change_lock(&mut world, id, lock::SPECIAL_DOOR_FEATURE, false);
+        assert_eq!(
+            doors.thrown_keycard_contact(&mut world, &mut server, id, 11, 4, 0.0),
+            Interaction::Opened(id)
+        );
+        assert!(doors.target_state(&world, key));
     }
 
     #[test]

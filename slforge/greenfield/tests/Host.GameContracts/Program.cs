@@ -98,6 +98,11 @@ internal static unsafe partial class Program
             CommandDispatchContracts.Run();
             return;
         }
+        if (args is ["--method-costs"])
+        {
+            MethodCostContracts.Run();
+            return;
+        }
         if (args is ["--managed-services"])
         {
             ManagedServiceContracts.Run();

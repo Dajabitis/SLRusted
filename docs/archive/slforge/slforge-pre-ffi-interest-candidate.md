@@ -80,10 +80,10 @@ acknowledged retirement under the existing Stop contract allows revocation
 and removal of the token; late marks cannot affect a successor. No separate
 stop export, second owner or second lifetime token.
 
-ShotFired is a later, separate informational candidate. [The queued producer](../crates/sl-game/src/session/firearms.rs)
+ShotFired is a later, separate informational candidate. [The queued producer](../../../crates/sl-game/src/session/firearms.rs)
 emits once for each committed `Effect::Shot` from the saved item and owner,
 after ammo is spent and before hit registration. It is not ADS, DryFired or a
-hit count. [Admin force attachments](../crates/sl-game/src/admin/commands/gameplay.rs)
+hit count. [Admin force attachments](../../../crates/sl-game/src/admin/commands/gameplay.rs)
 can also drain this outbox outside the normal gameplay interest poll. A
 scheme that only discovers listeners at the next tick therefore cannot
 prove coverage of every shot source. Leave that producer and attribution

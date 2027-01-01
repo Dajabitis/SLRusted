@@ -43,6 +43,24 @@ impl Transform {
         std::array::from_fn(|axis| rotate(inverse, self.basis[axis])[axis])
     }
 
+    /// The images of the local axes seen from the world rotation, when a lossy scale cannot stand
+    /// in for them: a turned child of a non-uniformly scaled parent is sheared.
+    pub fn shear(&self) -> Option<[Vec3; 3]> {
+        let inverse = conjugate(self.rotation);
+        let axes = self.basis.map(|axis| rotate(inverse, axis));
+        let (mut off, mut largest) = (0.0f32, 0.0f32);
+        for (i, axis) in axes.iter().enumerate() {
+            for (row, value) in axis.iter().enumerate() {
+                largest = largest.max(value.abs());
+                if row != i {
+                    off = off.max(value.abs());
+                }
+            }
+        }
+        // Less than this is rounding, or too little to see.
+        (off > (largest * 1e-4).max(2e-5)).then_some(axes)
+    }
+
     /// How large a box around a local box of this size is that is not turned.
     pub fn bounds(&self, size: Vec3) -> Vec3 {
         let side = |row: usize, axis: usize| (self.basis[axis][row] * size[axis]).abs();

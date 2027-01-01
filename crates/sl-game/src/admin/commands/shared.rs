@@ -1,8 +1,9 @@
 //! `CommandSystem.Commands.Shared` and `CommandSystem.Commands.Console`: the commands the
 //! Remote Admin, the server console and the game console share, and the console-only ones.
 //!
-//! Not ported: `IpCommand` (asks the Central Server), `AudioPoolDebug` (the Unity audio pool
-//! is client-side), and the other client-only debug commands.
+//! Unity rendering commands remain local to the game client.
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use sl_admin::PermissionsHandler;
 use sl_admin::config_file::{GAME_BUILD_TIMESTAMP, GAME_VERSION};
@@ -164,6 +165,45 @@ pub fn commands() -> Vec<Entry> {
                 build_info,
             )
             .aliases(&["v", "ver", "version"]),
+        ),
+        Entry::new(
+            "VersionCommand",
+            CommandDef::new("version", "Returns the version of the server.", version),
+        ),
+        Entry::new(
+            "IpCommand",
+            CommandDef::new("ip", "Returns the IP seen by the Central Server.", reported_ip)
+                .aliases(&["whatismyip", "myip"]),
+        ),
+        Entry::new(
+            "NetworkStatusCommand",
+            CommandDef::new("networkstatus", "Shows the dedicated server network state.", network_status)
+                .aliases(&["netstat", "networkstat", "netstatus", "netstats"])
+                .hidden(),
+        ),
+        Entry::new(
+            "AudioPoolDebug",
+            CommandDef::new("audiopooldebug", "Reports Unity audio pool availability.", audio_pool_debug)
+                .aliases(&["audiopoolingdebug"])
+                .usage(&["Force refresh (bool, Optional)"]),
+        ),
+        Entry::new(
+            "AccuracyStatsCommand",
+            CommandDef::new(
+                "accuracystats",
+                "Replaces gun crosshair with one that displays current inaccuracy.",
+                accuracy_stats,
+            )
+            .aliases(&["accstats", "inaccstats", "inaccuracystats", "statsacc", "statsinacc"]),
+        ),
+        Entry::new(
+            "PauseCullingCommand",
+            CommandDef::new(
+                "pauseculling",
+                "Toggles the culling system's pause on or off.",
+                pause_culling,
+            )
+            .aliases(&["cullingpause"]),
         ),
         Entry::new(
             "BufferSizeCommand",
@@ -1023,6 +1063,85 @@ fn build_info(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
             ctx.session.config.active_holiday,
         ),
     )
+}
+
+fn version(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
+    let game_version = ctx.schema.game_version.as_deref().unwrap_or(GAME_VERSION);
+    (
+        true,
+        format!(
+            "Server Version: {game_version} (SLRusted {})",
+            env!("CARGO_PKG_VERSION")
+        ),
+    )
+}
+
+fn reported_ip(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
+    if !matches!(sender, Sender::Console) {
+        return (
+            false,
+            "Use the local server console to request the public IP.".to_owned(),
+        );
+    }
+    ctx.requests.central_ip_lookup = true;
+    (true, "Central Server IP lookup requested.".to_owned())
+}
+
+fn network_status(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
+    let mut connections = 0;
+    let mut ready = 0;
+    for conn in ctx.server.connections() {
+        connections += 1;
+        ready += usize::from(ctx.server.is_ready(conn));
+    }
+    (
+        true,
+        format!(
+            "Headless server (no Unity client session)\nConnected peers: {connections}\nReady peers: {ready}"
+        ),
+    )
+}
+
+fn audio_pool_debug(_: &[&str], _: &Sender, _: &mut Ctx) -> Outcome {
+    (
+        true,
+        "Unity audio pooling is unavailable on this headless server.".to_owned(),
+    )
+}
+
+// The stock 15.0 Dedicated assembly registers both commands and toggles
+// process-local static state. Its culling update body is empty; it has no
+// player camera/crosshair to refresh. Never forward these toggles to clients.
+static ACCURACY_STATS_ENABLED: AtomicBool = AtomicBool::new(false);
+static CULLING_PAUSE_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+fn toggle_accuracy_stats(state: &AtomicBool) -> Outcome {
+    let enabled = !state.fetch_xor(true, Ordering::Relaxed);
+    let status = if enabled { "Enabled" } else { "Disabled" };
+    (
+        true,
+        format!(
+            "Accuracy stats crosshair status: {status}\nIf changes aren't applied automatically, re-equip your firearm."
+        ),
+    )
+}
+
+fn toggle_culling_pause(state: &AtomicBool) -> Outcome {
+    let paused = !state.fetch_xor(true, Ordering::Relaxed);
+    let response = if paused {
+        "Culling system paused successfully. It may become unpaused when playing on a server with active enemies."
+    } else {
+        "Culling system unpaused or failed to pause. This feature is unavailable when playing on a server with active enemies."
+    };
+    (true, response.to_owned())
+}
+
+fn accuracy_stats(_: &[&str], _: &Sender, _: &mut Ctx) -> Outcome {
+    toggle_accuracy_stats(&ACCURACY_STATS_ENABLED)
+}
+
+fn pause_culling(_: &[&str], _: &Sender, _: &mut Ctx) -> Outcome {
+    toggle_culling_pause(&CULLING_PAUSE_REQUESTED)
 }
 
 fn build_info_text(data_version: Option<&str>, active_holiday: i32) -> String {
@@ -1996,7 +2115,11 @@ fn role_trace(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         }
         _ => {
             let lines = ctx.session.role_trace_lines(filter);
-            let text = crate::role_trace::report(&lines, 50);
+            let mut text = crate::role_trace::report(&lines, 50);
+            let discarded = ctx.session.role_trace_discarded();
+            if discarded != 0 {
+                text.push_str(&format!("role_trace: {discarded} older event(s) evicted\n"));
+            }
             (true, text)
         }
     }
@@ -2016,6 +2139,47 @@ fn round_restart(_: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pb2_dedicated_render_console_toggles_and_aliases() {
+        let handlers = crate::admin::Handlers::new();
+        for token in [
+            "accuracystats",
+            "accstats",
+            "inaccstats",
+            "inaccuracystats",
+            "statsacc",
+            "statsinacc",
+        ] {
+            assert_eq!(
+                handlers.game_console.get(token).unwrap().name,
+                "accuracystats"
+            );
+            assert!(handlers.remote_admin.get(token).is_none());
+            assert!(handlers.client.get(token).is_none());
+        }
+        for token in ["pauseculling", "cullingpause"] {
+            assert_eq!(
+                handlers.game_console.get(token).unwrap().name,
+                "pauseculling"
+            );
+            assert!(handlers.remote_admin.get(token).is_none());
+            assert!(handlers.client.get(token).is_none());
+        }
+        let accuracy = AtomicBool::new(false);
+        let culling = AtomicBool::new(false);
+        let (success, response) = toggle_accuracy_stats(&accuracy);
+        assert!(success && response.contains("Enabled"));
+        assert!(!culling.load(Ordering::Relaxed));
+        let (success, response) = toggle_accuracy_stats(&accuracy);
+        assert!(success && response.contains("Disabled"));
+        let (success, response) = toggle_culling_pause(&culling);
+        assert!(success && response.starts_with("Culling system paused successfully."));
+        assert!(!accuracy.load(Ordering::Relaxed));
+        let (success, response) = toggle_culling_pause(&culling);
+        assert!(success && response.starts_with("Culling system unpaused"));
+        assert!(!culling.load(Ordering::Relaxed));
+    }
 
     #[test]
     fn command_list_skips_hidden_commands() {
@@ -2051,7 +2215,9 @@ mod tests {
         assert!(!output.contains("2026-11-04"));
         let handlers = crate::admin::Handlers::new();
         for alias in ["buildinfo", "v", "ver", "version"] {
-            assert_eq!(handlers.remote_admin.get(alias).unwrap().name, "buildinfo");
+            // `VersionCommand` is a command of its own in the Remote Admin.
+            let remote_admin = if alias == "version" { "version" } else { "buildinfo" };
+            assert_eq!(handlers.remote_admin.get(alias).unwrap().name, remote_admin);
             assert_eq!(handlers.game_console.get(alias).unwrap().name, "buildinfo");
             assert!(handlers.client.get(alias).is_none());
         }

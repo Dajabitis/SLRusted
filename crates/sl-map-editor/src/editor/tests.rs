@@ -105,7 +105,7 @@ fn floor(point: Vec3, room: Option<usize>) -> Surface {
 /// Runs every pending tick, giving toys and pickups increasing ids.
 fn settle(editor: &mut MapEditor, next: &mut u32) -> (Vec<Placement>, Vec<u32>) {
     let (mut placed, mut removed) = (Vec::new(), Vec::new());
-    while !editor.is_idle(Round::default()) {
+    while !editor.is_settled(Round::default()) {
         let work = editor.work(Round::default(), 0.0);
         removed.extend(&work.remove_toys);
         removed.extend(&work.remove_pickups);
@@ -791,7 +791,12 @@ fn a_config_gets_the_options_it_lacks_and_keeps_its_own() {
     let editor = open(&folder);
     assert!(!editor.config.auto_select);
     assert_eq!(editor.config.on_round_started, ["wait:1"]);
-    assert!(editor.messages.iter().any(|m| m.contains("use_client_side")));
+    assert!(
+        editor
+            .messages
+            .iter()
+            .any(|m| m.contains("use_client_side"))
+    );
     let path = folder.0.join("config.yml");
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.starts_with("# mine\nauto_select: false\n"));
@@ -849,7 +854,7 @@ fn a_changed_map_file_is_loaded_again_unless_it_has_unsaved_changes() {
             .write(true)
             .open(folder.0.join("Maps/a.yml"))
             .unwrap();
-        file.set_modified(SystemTime::now() - std::time::Duration::from_secs(age))
+        file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(age))
             .unwrap();
     };
     let position = |editor: &MapEditor| {
@@ -873,6 +878,89 @@ fn a_changed_map_file_is_loaded_again_unless_it_has_unsaved_changes() {
     editor.work(STARTED, 3.0);
     assert_eq!(position(&editor), "(2, 0, 0)");
     assert!(editor.messages.iter().any(|m| m.contains("unsaved")));
+}
+
+#[test]
+fn a_changed_schematic_is_placed_again() {
+    let folder = Folder::new();
+    let write = |blocks: u32| {
+        let block = |id| {
+            format!(
+                r#"{{"Name":"B","ObjectId":{id},"ParentId":1,"BlockType":1,
+                "Scale":{{"x":1,"y":1,"z":1}},"Properties":{{"PrimitiveType":3}}}}"#
+            )
+        };
+        let blocks: Vec<_> = (2..2 + blocks).map(block).collect();
+        folder.write(
+            "Schematics/S/S.json",
+            &format!(r#"{{"RootObjectId":1,"Blocks":[{}]}}"#, blocks.join(",")),
+        );
+    };
+    write(1);
+    let mut editor = open(&folder);
+    assert!(editor.config.enable_file_system_watcher, "on by default");
+    let at = floor([18.0, 100.0, 0.0], Some(0));
+    editor.create(None, "S", &at).unwrap();
+    let mut next = 0;
+    let (placed, _) = settle(&mut editor, &mut next);
+    assert_eq!(placed.len(), 1);
+    let work = editor.work(STARTED, 10.0);
+    assert!(work.jobs.is_empty(), "nothing changed");
+
+    write(3);
+    let work = editor.work(STARTED, 10.5);
+    assert!(work.jobs.is_empty(), "not looked at yet");
+    let work = editor.work(STARTED, 20.0);
+    assert_eq!(work.placements().count(), 3);
+    let results = (0..3).map(|i| Spawned::Toy(100 + i)).collect();
+    let said = editor.finish(work, results);
+    assert_eq!(said, ["S schematic has been placed again!"]);
+
+    // A broken file is reported once and what is there stays.
+    folder.write("Schematics/S/S.json", "{");
+    for now in [30.0, 40.0] {
+        let work = editor.work(STARTED, now);
+        assert!(work.jobs.is_empty() && work.remove_toys.is_empty());
+    }
+    let said = |editor: &MapEditor, what: &str| {
+        editor.messages.iter().filter(|m| m.contains(what)).count()
+    };
+    assert_eq!(said(&editor, "JSON errors"), 1);
+
+    // Its animations are a file of their own.
+    write(3);
+    editor.work(STARTED, 50.0);
+    let before = editor.library.read_schematic("S").unwrap();
+    folder.write("Schematics/S/S-Animators.json", "{}");
+    assert!(!Arc::ptr_eq(
+        &before,
+        &editor.library.read_schematic("S").unwrap()
+    ));
+}
+
+#[test]
+fn a_model_imported_again_is_placed_again_at_once() {
+    let folder = Folder::new();
+    folder.write("config.yml", "enable_file_system_watcher: false\n");
+    let mesh = "v 0 0 0\nv 4 0 0\nv 4 2 0\nv 0 2 0\nf 1 2 3 4\n";
+    folder.write("Schematics/wall.obj", mesh);
+    let mut editor = open(&folder);
+    let mut next = 0;
+    editor.import_mesh(&["wall"]).unwrap();
+    let at = floor([18.0, 100.0, 0.0], Some(0));
+    editor.create(None, "wall", &at).unwrap();
+    let width = |placed: &[Placement]| placed[0].scale[0].max(placed[0].scale[1]);
+    let (placed, _) = settle(&mut editor, &mut next);
+    assert!((width(&placed) - 4.0).abs() < 0.01, "{placed:?}");
+
+    assert!(editor.import_mesh(&["wall", "0.2"]).is_err());
+    assert!(editor.is_settled(Round::default()), "refused");
+    editor.import_mesh(&["wall", "0.2", "overwrite"]).unwrap();
+    let work = editor.work(Round::default(), 0.0);
+    let [(_, pose)] = work.moves[..] else {
+        panic!("{work:?}");
+    };
+    assert!((pose.scale[0].max(pose.scale[1]) - 0.8).abs() < 0.01);
 }
 
 #[test]

@@ -35,6 +35,15 @@ for _ in $(/usr/bin/seq 100); do [ -f .update/trial ] || exit 0; /usr/bin/sleep 
 """
 
 
+# What the scripts read of the real one. `note` only makes it another file.
+MAKE_DATA = """BUILD = {build}
+WORLD = (
+    {world}
+)
+# {note}
+"""
+
+
 class Egg(unittest.TestCase):
     def setUp(self):
         self.folder = Path(tempfile.mkdtemp())
@@ -56,7 +65,9 @@ class Egg(unittest.TestCase):
                     "SERVER_DIR": str(self.server), "SERVER_PORT": "7777"}
         self.env |= {variable["env_variable"]: variable["default_value"] for variable in egg["variables"]}
 
-    def package(self, name: str, to: Path, data: str = "one", starts: bool = True, installer: str | None = None):
+    def package(self, name: str, to: Path, build: int = 27538155, world: tuple[str, ...] = ("items",), note: str = "",
+                starts: bool = True, installer: str | None = None):
+        data = MAKE_DATA.format(build=build, world="".join(f'"{file}", ' for file in world), note=note)
         files = {script: (HERE / script).read_text(encoding="utf-8") for script in SCRIPTS}
         files |= {"slrusted": SERVER.format(name=name, starts=int(starts)), "extract/make_data.py": data,
                   "extract/requirements.txt": "", "extract/schema-extract": "", "package/name": name,
@@ -69,13 +80,14 @@ class Egg(unittest.TestCase):
             for path, text in files.items():
                 archive.writestr(path, text)
         # The real installer makes `data` from the game; here it is there already.
-        world = self.server / "data/world"
-        if not world.exists():
-            world.mkdir(parents=True)
+        folder = self.server / "data/world"
+        if not folder.exists():
+            folder.mkdir(parents=True)
+            (folder / "items.json").write_text("{}")
             (self.server / "data/schema").mkdir()
             (self.server / "data/schema/schema.json").write_text("{}")
             stamp = hashlib.sha256(data.encode()).hexdigest()
-            (world / ".made-from").write_text(f"{stamp}  -\n")
+            (folder / ".made-from").write_text(f"build {build}\n{stamp}  -\n")
 
     def publish(self, name: str, channel: str = "latest/download", **options):
         archive = self.github / channel / "slrusted.zip"
@@ -192,13 +204,27 @@ class Egg(unittest.TestCase):
     def test_new_data_waits_for_a_reinstall(self):
         self.publish("one")
         self.install()
-        self.publish("two", data="two")
-        self.assertIn("press Reinstall", self.start(AUTO_UPDATE="1"))
-        before = len(self.requests())
+        for needs in ({"build": 99999999}, {"world": ("items", "more")}):
+            self.publish("two", **needs)
+            self.assertIn("press Reinstall", self.start(AUTO_UPDATE="1"))
+            before = len(self.requests())
+            text = self.start(AUTO_UPDATE="1")
+            self.assertIn("press Reinstall", text)
+            self.assertIn("running one", text)
+            self.assertEqual(len(self.requests()), before + 1, "the package is not downloaded again")
+
+    def test_data_of_the_same_build_stays(self):
+        self.publish("one")
+        self.assertNotIn("may read more", self.install())
+        self.publish("two", note="reads more")
         text = self.start(AUTO_UPDATE="1")
-        self.assertIn("press Reinstall", text)
-        self.assertIn("running one", text)
-        self.assertEqual(len(self.requests()), before + 1, "the package is not downloaded again")
+        self.assertIn("may read more", text)
+        self.assertIn("running two", text)
+        # An older note of the data had no build.
+        stamp = self.server / "data/world/.made-from"
+        stamp.write_text(stamp.read_text().splitlines()[1] + "\n")
+        self.publish("three")
+        self.assertIn("running three", self.start(AUTO_UPDATE="1"))
 
     def test_another_channel_can_be_older(self):
         self.publish("commit", "download/nightly")

@@ -12,17 +12,18 @@ It is unofficial, not affiliated with Northwood Studios, and contains no game fi
 > [!WARNING]
 > My additions in this fork are vibe-coded: AI writes the code. It gets checked, but there can be bugs.
 
-- **LabAPI plugins:** simple ones run, with Harmony patches too. Bigger ones may still miss something. [What works](slforge/labapi/README.md)
-- **SLForge:** more events and functions for plugins, plugins from ZIP files, permissions shared with LabAPI. [Guide](slforge/README.md)
-- **Map editor:** built into the server and compatible with ProjectMER, with a Tool Gun and OBJ import. [Guide](docs/MAP-EDITOR.md)
-- **Ranks and permissions:** the `perm` command, like [LuckPerms](https://luckperms.net/). It replaces the ranks from `config_remoteadmin.txt`. [Commands](docs/PERMISSIONS.md)
-- **Game panels:** an egg for Pterodactyl, Pelican and Calagopus. [Guide](docs/EGG.md)
-- **Fixes:** bugs found while playing and testing. [Changes](CHANGELOG.md)
+- **LabAPI plugins:** simple ones run, with Harmony patches too. Bigger ones may still miss something.
+- **SLForge:** more events and functions for plugins, plugins from ZIP files, permissions shared with LabAPI.
+- **Map editor:** built into the server and compatible with ProjectMER, with a Tool Gun and OBJ import.
+- **Ranks and permissions:** the `perm` command, like [LuckPerms](https://luckperms.net/). It replaces the ranks from `config_remoteadmin.txt`.
+- **Profiler:** the `rspark` command shows TPS and what slows the server down, down to the methods of each plugin, and makes an HTML report. Like [spark](https://spark.lucko.me/) for Minecraft.
+- **Game panels:** an egg for Pterodactyl, Pelican and Calagopus.
+- **Fixes:** bugs found while playing and testing.
 
 ## Start
 
 You need [Rust](https://rustup.rs), `cargo install rust-script` and a `data` folder made from your own copy of
-the game. [How to make it](docs/OPERATIONS.md)
+the game. [How to make it](docs/OPERATIONS.md#2-private-data-generation) For plugins you also need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
 
 - Linux: `./slrusted.sh`
 - Windows: `slrusted.bat`
@@ -32,4 +33,36 @@ This builds the server and starts it. `./slrusted.sh help` shows the rest.
 ## Fixes from the original
 
 They come from its [`beta`](https://github.com/klo344343/SLRusted/tree/beta) branch, not from `main`. The last ones
-were taken on 30 December 2026, up to [`94bf91b6`](https://github.com/klo344343/SLRusted/commit/94bf91b6ba5b3a0e1028049dd938e76a0d41f595).
+were taken on 1 January 2027, up to [`8f2635a2`](https://github.com/klo344343/SLRusted/commit/8f2635a2fe3b7fd46ef43ebcb2b7e443fe3e9438).
+
+## Documentation
+
+| Guide | Purpose |
+| --- | --- |
+| [Game data](docs/OPERATIONS.md#2-private-data-generation) | Making the `data` folder from your copy of the game |
+| [Configuration](docs/OPERATIONS.md#3-local-startup-and-configuration) | Starting the server and its settings |
+| [Game panels](docs/EGG.md) | Installing and updating with the egg |
+| [Ranks and permissions](docs/PERMISSIONS.md) | The `perm` command |
+| [Map editor](docs/MAP-EDITOR.md) | Maps, schematics, the Tool Gun and OBJ import |
+| [Custom worlds](docs/CUSTOM-WORLD.md) | Building a world without the facility |
+| [Profiler](docs/RSPARK.md) | Finding what slows the server down |
+| [LabAPI plugins](slforge/labapi/README.md) | Installing them and what works |
+| [SLForge](slforge/README.md) | First steps with SLForge plugins |
+| [SLForge plugin guides](docs/dx/README.md) | Events, commands, configuration, packaging and moving from LabAPI or EXILED |
+| [Architecture](docs/ARCHITECTURE.md) | How the code is laid out |
+| [Operations](docs/OPERATIONS.md) | Building, testing and packaging in detail |
+| [Contributing](CONTRIBUTING.md) | Reporting bugs and changing the code |
+| [Security](SECURITY.md) | Reporting security problems in private |
+| [Changelog](CHANGELOG.md) | What has changed |
+| [Archive](docs/archive/README.md) | Old reports and plans |
+
+## License
+
+| Part | License |
+| --- | --- |
+| The server | [GPL-3.0](LICENSE), with an [exception for plugins](PLUGIN-EXCEPTION.md) |
+| [SLForge SDK](docs/SLFORGE-SDK-LICENSE.md), plugin templates and the [LabAPI bridge](slforge/labapi/LICENSE) | MIT |
+| Your plugins | Any you like |
+
+You may run and change the server without publishing anything. Who gives it to others, changed or not, has to give them
+the source too. SCP: Secret Laboratory belongs to Northwood Studios, and nothing of it is in this repository.

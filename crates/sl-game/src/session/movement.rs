@@ -15,7 +15,7 @@ use crate::effects::Effect as Status;
 use crate::geometry::{Vec3, dot, normalized, scale, sub};
 use crate::motor::{
     Capsule, Crouch, DEFAULT_GRAVITY, Follow, OVERRIDE_COOLDOWN, Stamina, StaminaSettings,
-    Vertical, follow, role_speed, state as movement, sweep,
+    Vertical, follow, role_speed, state as movement, sweep_with_ground_face, walkable_normal,
 };
 use crate::players::Players;
 use crate::roles::is_human;
@@ -474,13 +474,29 @@ fn solve_motor(
             let body_y = from[1] - center;
             let body_from = [from[0], body_y, from[2]];
             let body_to = [to[0], body_y, to[2]];
-            let moved = sweep(
+            let moved = sweep_with_ground_face(
                 body_from,
                 body_to,
                 &capsule,
                 step,
                 slope_limit,
-                |origin, dir, max| {
+                vertical.grounded,
+                |origin, dir, max, face| {
+                    if face {
+                        return physics
+                            .sphere_cast_static_face_with_normal(
+                                origin,
+                                capsule.radius,
+                                dir,
+                                max,
+                                solid,
+                                |normal| normal[1] > 0.0 && !walkable_normal(normal[1], walkable),
+                            )
+                            .map(|hit| {
+                                contact(&hit);
+                                (hit.distance, hit.normal)
+                            });
+                    }
                     // `sphere_cast` ignores a sphere that starts overlapped, so an opposing
                     // non-walkable overlap is a zero-distance hit and wins over any farther
                     // cast hit on this sphere; a walkable floor deeper than the wall does
@@ -491,7 +507,10 @@ fn solve_motor(
                         origin,
                         capsule.radius,
                         solid,
-                        |normal| normal[1] < walkable && dot(dir, normal) < OVERLAP_OPPOSING_DOT,
+                        |normal| {
+                            !walkable_normal(normal[1], walkable)
+                                && dot(dir, normal) < OVERLAP_OPPOSING_DOT
+                        },
                     ) {
                         return Some((0.0, normal));
                     }
@@ -502,7 +521,7 @@ fn solve_motor(
                             dir,
                             max,
                             solid,
-                            |normal| normal[1] < walkable,
+                            |normal| !walkable_normal(normal[1], walkable),
                         )
                         .map(|hit| {
                             contact(&hit);
@@ -533,7 +552,7 @@ fn solve_motor(
                 [0.0, -1.0, 0.0],
                 steepest,
                 solid,
-                |normal| normal[1] >= walkable,
+                |normal| walkable_normal(normal[1], walkable),
             )
             .map(|hit| steepest - hit.distance);
         if let Some(depth) = inside {
@@ -564,7 +583,7 @@ fn solve_motor(
             let flat_distance = step + capsule.skin_width;
             if was_grounded
                 && dir < 0.0
-                && hit.normal[1] < walkable
+                && !walkable_normal(hit.normal[1], walkable)
                 && hit.distance + 1e-4 < flat_distance
             {
                 // A steep lip alongside the player is a wall, not a rising step.
@@ -578,7 +597,7 @@ fn solve_motor(
                             direction,
                             max,
                             solid,
-                            |normal| normal[1] >= walkable,
+                            |normal| walkable_normal(normal[1], walkable),
                         )
                         .map_or(flat_distance, |h| h.distance),
                 );
@@ -2252,6 +2271,7 @@ fn write_fall_damage(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::motor::sweep;
 
     #[test]
     fn a_walkable_ramp_does_not_hide_a_low_wall() {
@@ -2359,6 +2379,55 @@ mod tests {
     }
 
     #[test]
+    fn standing_capsule_contacts_a_mid_body_obstacle() {
+        use sl_physics::{Layers, PhysicsWorld, Shape, math::Affine};
+
+        // PB2 Class-D preset. After the step offset, the end spheres' vertical
+        // extents leave 0.14 m between them, entirely containing this thin rail.
+        let capsule = Capsule {
+            radius: 0.36,
+            height: 1.8,
+            step_offset: 0.22,
+            skin_width: 0.06,
+        };
+        let rail = Affine([
+            [0.2, 0.0, 0.0, 0.95],
+            [0.0, 0.08, 0.0, 1.07],
+            [0.0, 0.0, 2.0, 0.0],
+        ]);
+        let physics = PhysicsWorld::new(
+            Layers {
+                names: vec!["Player".into()],
+                collision_matrix: vec![1],
+            },
+            Vec::new(),
+            vec![(Shape::Box, rail, 0, false, 0, 0)],
+        );
+        let input = MotorSolveInput {
+            position_epoch: 0,
+            player_incarnation: None,
+            start: [0.40, 0.96, 0.0],
+            target: Some([0.90, 0.96, 0.0]),
+            capsule,
+            center: 0.0,
+            max_speed: 3.9,
+            jump_speed: 4.9,
+            slope_limit: 45.0,
+            gravity: [0.0; 3],
+            dt: 1.0 / 60.0,
+            vertical: Vertical::default(),
+            mask: 1,
+            ground_mask: 1,
+            excluded_instances: [u32::MAX; 16],
+            roles: 0,
+        };
+        let actual = solve_motor(&physics, input, |_| {}).position;
+        let stop = 0.85 - capsule.radius - capsule.skin_width;
+        assert!((actual[0] - stop).abs() < 1e-4, "{actual:?}");
+        assert_eq!(actual[1], input.start[1]);
+    }
+
+    #[test]
     fn a_crouched_horizontal_sweep_clears_an_overhang_at_capsule_height() {
         use sl_physics::{Layers, PhysicsWorld, Shape, math::Affine};
 
@@ -2402,6 +2471,290 @@ mod tests {
             solve_motor(&physics, input, |_| {}).position,
             [1.0, 0.9, 0.0]
         );
+    }
+
+    #[test]
+    fn nominal_pb2_slope_limit_is_not_walkable_but_44_99_degrees_is() {
+        use sl_physics::{Layers, PhysicsWorld, Shape, math::Affine};
+
+        let walk = |angle: f32, slope_limit: f32| {
+            let (s, c) = angle.to_radians().sin_cos();
+            let floor = Affine([
+                [32.0, 0.0, 0.0, 0.0],
+                [0.0, 0.5, 0.0, -0.25],
+                [0.0, 0.0, 12.0, 0.0],
+            ]);
+            // Four-metre flat-top ramp with its lower top edge at (0.8, 0).
+            let ramp = Affine([
+                [4.0 * c, -0.2 * s, 0.0, 0.8 + 2.0 * c + 0.1 * s],
+                [4.0 * s, 0.2 * c, 0.0, 2.0 * s - 0.1 * c],
+                [0.0, 0.0, 4.0, 0.0],
+            ]);
+            let physics = PhysicsWorld::new(
+                Layers {
+                    names: vec!["Player".into()],
+                    collision_matrix: vec![1],
+                },
+                Vec::new(),
+                vec![
+                    (Shape::Box, floor, 0, false, 0, 0),
+                    (Shape::Box, ramp, 0, false, 0, 0),
+                ],
+            );
+            let mut input = MotorSolveInput {
+                position_epoch: 0,
+                roles: 0,
+                player_incarnation: None,
+                start: [0.0, 0.96, 0.0],
+                target: None,
+                capsule: Capsule {
+                    radius: 0.36,
+                    height: 1.8,
+                    step_offset: 0.22,
+                    skin_width: 0.06,
+                },
+                center: 0.0,
+                max_speed: 2.0,
+                jump_speed: 4.9,
+                slope_limit,
+                gravity: [0.0, -19.6, 0.0],
+                dt: 1.0 / 60.0,
+                vertical: Vertical::default(),
+                mask: 1,
+                ground_mask: 1,
+                excluded_instances: [u32::MAX; 16],
+            };
+            for i in 0..180 {
+                input.target = Some([
+                    input.start[0] + if i >= 20 { 2.0 * input.dt } else { 0.0 },
+                    input.start[1],
+                    input.start[2],
+                ]);
+                let out = solve_motor(&physics, input, |_| {});
+                input.start = out.position;
+                input.vertical = out.vertical;
+            }
+            input.start
+        };
+        let almost = walk(44.99, 45.0);
+        assert!(almost[0] > 4.0 && almost[1] > 3.4, "{almost:?}");
+        let limit = walk(45.0, 45.0);
+        // Unity stops at x=.650883 in this scene. The sampled Rust capsule does
+        // not match that exact approach distance yet; this checks classification.
+        assert!(limit[0] < 1.0 && (limit[1] - 0.96).abs() < 1e-4, "{limit:?}");
+        let flat = walk(0.0, 0.0);
+        assert!(flat[0] > 5.3 && (flat[1] - 0.96).abs() < 1e-4, "{flat:?}");
+        assert!(walkable_normal(1.0, 1.0));
+    }
+
+    // Synthetic Unity 6000.4.11f1 native-run04, exact PB2 controller dimensions.
+    // Inputs and fixtures are ordinary flat-ground walks onto continuous ramps
+    // and square steps; no game map data is required.
+    fn walk_surface_fixture(
+        physics: &sl_physics::PhysicsWorld,
+        dx: f32,
+        dz: f32,
+    ) -> Vec3 {
+        let mut input = MotorSolveInput {
+            position_epoch: 0,
+            roles: 0,
+            player_incarnation: None,
+            start: [0.0, 0.96, 0.0],
+            target: None,
+            capsule: Capsule {
+                radius: 0.36,
+                height: 1.8,
+                step_offset: 0.22,
+                skin_width: 0.06,
+            },
+            center: 0.0,
+            max_speed: dx.hypot(dz),
+            jump_speed: 4.9,
+            slope_limit: 45.0,
+            gravity: [0.0, -19.6, 0.0],
+            dt: 1.0 / 60.0,
+            vertical: Vertical::default(),
+            mask: 1,
+            ground_mask: 1,
+            excluded_instances: [u32::MAX; 16],
+        };
+        for i in 0..180 {
+            input.target = Some([
+                input.start[0] + if i >= 20 { dx * input.dt } else { 0.0 },
+                input.start[1],
+                input.start[2] + if i >= 20 { dz * input.dt } else { 0.0 },
+            ]);
+            let output = solve_motor(physics, input, |_| {});
+            input.start = output.position;
+            input.vertical = output.vertical;
+        }
+        assert!(input.vertical.grounded, "{:?}", input.start);
+        input.start
+    }
+
+    fn flat_surface_fixture() -> (sl_physics::Shape, sl_physics::math::Affine, u8, bool, u32, u32) {
+        use sl_physics::{Shape, math::Affine};
+        (
+            Shape::Box,
+            Affine([
+                [32.0, 0.0, 0.0, 0.0],
+                [0.0, 0.5, 0.0, -0.25],
+                [0.0, 0.0, 16.0, 0.0],
+            ]),
+            0, false, 0, 0,
+        )
+    }
+
+    #[test]
+    fn grounded_walk_keeps_progress_along_rotated_and_segmented_room_walls() {
+        use sl_physics::{Layers, PhysicsWorld, Shape, TriangleMesh, math::Affine};
+        let mut failures = Vec::new();
+        for (yaw, lean, mesh, offset) in [
+            (0.0_f32, 0.0_f32, false, [0.0_f32; 3]),
+            (15.0, 0.0, false, [0.0; 3]), (33.0, 0.0, false, [0.0; 3]),
+            (45.0, 0.0, false, [0.0; 3]), (0.0, 0.0, true, [0.0; 3]),
+            (15.0, 0.0, true, [0.0; 3]), (33.0, 0.0, true, [0.0; 3]),
+            (45.0, 0.0, true, [0.0; 3]),
+            (33.0, 0.0, true, [95.0, -5.0, -120.0]),
+            (33.0, 0.0001, true, [95.0, -5.0, -120.0]),
+            (33.0, 0.02, true, [95.0, -5.0, -120.0]),
+        ] {
+            let (s, c) = yaw.to_radians().sin_cos();
+            let n = [c, 0.0, s];
+            let t = [-s, 0.0, c];
+            let point = |distance: f32, y: f32, along: f32| {
+                [offset[0] + distance * n[0] + along * t[0], offset[1] + y,
+                 offset[2] + distance * n[2] + along * t[2]]
+            };
+            let floor = Affine([
+                [32.0, 0.0, 0.0, offset[0]], [0.0, 0.5, 0.0, offset[1] - 0.25],
+                [0.0, 0.0, 32.0, offset[2]],
+            ]);
+            let (meshes, wall) = if mesh {
+                let mut vertices = Vec::new();
+                let mut indices = Vec::new();
+                for i in -8..8 {
+                    let j = vertices.len() as u32;
+                    let z = i as f32;
+                    vertices.extend([
+                        point(1.5, 0.0, z), point(1.5, 0.0, z + 1.0),
+                        point(1.5 + lean * 3.0, 3.0, z + 1.0), point(1.5 + lean * 3.0, 3.0, z),
+                    ]);
+                    indices.extend([[j, j + 1, j + 2], [j, j + 2, j + 3]]);
+                }
+                (vec![TriangleMesh::new(vertices, indices)], (Shape::Mesh(0), Affine::IDENTITY, 0, false, 0, 0))
+            } else {
+                let center = point(1.6, 1.5, 0.0);
+                (Vec::new(), (Shape::Box, Affine([
+                    [0.2 * c, 0.0, -16.0 * s, center[0]], [0.0, 3.0, 0.0, center[1]],
+                    [0.2 * s, 0.0, 16.0 * c, center[2]],
+                ]), 0, false, 0, 0))
+            };
+            let physics = PhysicsWorld::new(Layers { names: vec!["Player".into()], collision_matrix: vec![1] }, meshes,
+                vec![(Shape::Box, floor, 0, false, 0, 0), wall]);
+            let mut input = MotorSolveInput {
+                position_epoch: 0, player_incarnation: None,
+                roles: 0,
+                start: point(0.0, 0.96, 0.0), target: None,
+                capsule: Capsule { radius: 0.36, height: 1.8, step_offset: 0.22, skin_width: 0.06 },
+                center: 0.0, max_speed: 5.0_f32.sqrt(), jump_speed: 4.9, slope_limit: 45.0,
+                gravity: [0.0, -19.6, 0.0], dt: 1.0 / 60.0, vertical: Vertical::default(),
+                mask: 1, ground_mask: 1, excluded_instances: [u32::MAX; 16],
+            };
+            let local = |p: Vec3, axis: Vec3| dot(sub(p, offset), axis);
+            let mut stagnant = 0;
+            for i in 0..180 {
+                let before = input.start;
+                input.target = Some(if i < 20 { before } else {
+                    [before[0] + (n[0] + 2.0 * t[0]) * input.dt, before[1],
+                     before[2] + (n[2] + 2.0 * t[2]) * input.dt]
+                });
+                let out = solve_motor(&physics, input, |_| {});
+                input.start = out.position;
+                input.vertical = out.vertical;
+                if i >= 20 && local(input.start, t) - local(before, t) < 0.01 { stagnant += 1; }
+            }
+            let along = local(input.start, t);
+            let across = local(input.start, n);
+            let report = format!("yaw={yaw} lean={lean} mesh={mesh} offset={offset:?}: along={along} across={across} y={} stagnant={stagnant}", input.start[1] - offset[1]);
+            eprintln!("{report}");
+            if along < 5.0 || across > 1.5 - 0.36 + lean * 3.0 + 1e-3 || stagnant > 0 || !input.vertical.grounded {
+                failures.push(report);
+            }
+        }
+        assert!(failures.is_empty(), "wall-slide regressions: {failures:#?}");
+    }
+
+    #[test]
+    fn steep_continuous_static_faces_stop_at_the_unraised_lower_sphere() {
+        use sl_physics::{Layers, PhysicsWorld, Shape, TriangleMesh, math::Affine};
+        let (s, c) = 50.0_f32.to_radians().sin_cos();
+        // Both actual face shapes share the same floor-flush ramp top plane.
+        let box_pose = Affine([
+            [4.0 * c, -0.2 * s, 0.0, 0.8 + 2.0 * c + 0.1 * s],
+            [4.0 * s, 0.2 * c, 0.0, 2.0 * s - 0.1 * c],
+            [0.0, 0.0, 8.0, 0.0],
+        ]);
+        let mesh = TriangleMesh::new(
+            vec![
+                [0.8, 0.0, -4.0], [0.8, 0.0, 4.0],
+                [0.8 + 4.0 * c, 4.0 * s, 4.0],
+                [0.8 + 4.0 * c, 4.0 * s, -4.0],
+            ],
+            vec![[0, 1, 2], [0, 2, 3]],
+        );
+        let layers = || Layers {
+            names: vec!["Player".into()],
+            collision_matrix: vec![1],
+        };
+        let box_world = PhysicsWorld::new(
+            layers(), Vec::new(),
+            vec![flat_surface_fixture(), (Shape::Box, box_pose, 0, false, 0, 0)],
+        );
+        let mesh_world = PhysicsWorld::new(
+            layers(), vec![mesh],
+            vec![flat_surface_fixture(), (Shape::Mesh(0), Affine::IDENTITY, 0, false, 0, 0)],
+        );
+        for world in [&box_world, &mesh_world] {
+            let axial = walk_surface_fixture(world, 2.0, 0.0);
+            let diagonal = walk_surface_fixture(world, 2.0, 1.0);
+            // Native axial x=.622475, diagonal x=.628810 and z=2.666667.
+            // Compare within 2 cm, not bit-identical discrete CCT contact rollback.
+            assert!((axial[0] - 0.622475).abs() < 0.02, "{axial:?}");
+            assert!((diagonal[0] - 0.628810).abs() < 0.02, "{diagonal:?}");
+            assert!((diagonal[2] - 2.666667).abs() < 1e-3, "{diagonal:?}");
+            assert!((axial[1] - 0.96).abs() < 1e-4, "{axial:?}");
+            assert!((diagonal[1] - 0.96).abs() < 1e-4, "{diagonal:?}");
+        }
+    }
+
+    #[test]
+    fn steep_face_query_must_preserve_rounded_step_progress() {
+        use sl_physics::{Layers, PhysicsWorld, Shape, math::Affine};
+        for (height, expected) in [(0.15, 5.241688), (0.25, 5.116878)] {
+            let physics = PhysicsWorld::new(
+                Layers {
+                    names: vec!["Player".into()],
+                    collision_matrix: vec![1],
+                },
+                Vec::new(),
+                vec![
+                    flat_surface_fixture(),
+                    (
+                        Shape::Box,
+                        Affine([
+                            [1.0, 0.0, 0.0, 2.0],
+                            [0.0, height, 0.0, height / 2.0],
+                            [0.0, 0.0, 8.0, 0.0],
+                        ]),
+                        0, false, 0, 0,
+                    ),
+                ],
+            );
+            let p = walk_surface_fixture(&physics, 2.0, 0.0);
+            assert!((p[0] - expected).abs() < 1e-3, "{height}: {p:?}");
+            assert!((p[1] - 0.96).abs() < 1e-4, "{height}: {p:?}");
+        }
     }
 
     #[test]

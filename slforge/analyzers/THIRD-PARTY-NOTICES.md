@@ -27,7 +27,7 @@ Notes:
   with `PrivateAssets="all"` in the analyzer project, so they do not flow to a consumer as
   transitive package references.
 - `xunit.runner.visualstudio` is referenced with `PrivateAssets="all"` in the test project.
-- The repository had no top-level `LICENSE` file at the time of this change. These notices
-  do not modify the repository's licensing.
+- The project itself is under the [license of the server](../../LICENSE). These notices
+  do not modify it.
 - No package source, checksum or lock file is committed; versions are pinned exactly in the
   project files so the approved restore can resolve the same versions.

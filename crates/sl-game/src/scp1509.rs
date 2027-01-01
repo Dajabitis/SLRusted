@@ -35,6 +35,19 @@ pub mod msg {
 
 /// `TolerantAbilityCooldown`'s default tolerance.
 const ATTACK_TOLERANCE: f64 = 0.2;
+
+/// The owner viewmodel predicts an attack sound before the server result.
+/// Avoid a second world confirmation clip for the owner by default; the
+/// other recipients and hitmarker retain their normal feedback. The previous
+/// routing remains available with SLRUSTED_SCP1509_OWNER_AUDIO_QA=0 for A/B.
+/// Local prediction can still choose a different clip when it disagrees.
+fn qa_owner_audio_disabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("SLRUSTED_SCP1509_OWNER_AUDIO_QA").as_deref() != Ok("0")
+    })
+}
+
 /// `Scp1509Item.RevivedPlayerMaxHP` / `RevivedPlayerMaxAHP`.
 pub const REVIVED_MAX_HP: f32 = 75.0;
 pub const REVIVED_MAX_AHP: f32 = 25.0;
@@ -46,6 +59,8 @@ pub const DAMAGE_IMMUNITY_TIME: f64 = 3.0;
 #[derive(Clone, Debug)]
 pub struct Scp1509Template {
     pub melee_damage: f32,
+    /// PB2 Scp1509Item._secondaryTargetDamage (20, including breakable glass).
+    pub secondary_target_damage: f32,
     pub melee_delay: f32,
     pub melee_cooldown: f32,
     pub shield_regen: f32,
@@ -62,8 +77,12 @@ pub struct Scp1509Template {
 impl Scp1509Template {
     pub fn parse(item: &serde_json::Value) -> Option<Self> {
         let f = &item["fields"];
+        let melee_damage = float(field(f, "MeleeDamage"))?;
         Some(Self {
-            melee_damage: float(field(f, "MeleeDamage"))?,
+            melee_damage,
+            // Older data did not serialize this separately.
+            secondary_target_damage: float(field(f, "_secondaryTargetDamage"))
+                .unwrap_or(melee_damage / 2.0),
             melee_delay: float(field(f, "_meleeDelay"))?,
             melee_cooldown: float(field(f, "_meleeCooldown"))?,
             shield_regen: float(field(f, "ShieldRegenRate"))?,
@@ -171,13 +190,22 @@ impl Scp1509s {
     }
 
     fn rpc(serial: u16, header: u8, extra: impl FnOnce(&mut NetworkWriter)) -> Effect {
+        Self::rpc_to(serial, header, To::All, extra)
+    }
+
+    fn rpc_to(
+        serial: u16,
+        header: u8,
+        to: To,
+        extra: impl FnOnce(&mut NetworkWriter),
+    ) -> Effect {
         let mut w = NetworkWriter::new();
         w.write_u8(header);
         extra(&mut w);
         Effect::SerialRpc {
             serial,
             item_type: crate::inventory::item::SCP1509,
-            to: To::All,
+            to,
             payload: w.into_bytes(),
         }
     }
@@ -316,9 +344,33 @@ impl Scp1509s {
         } else {
             msg::ATTACK_PERFORMED_HIT_MISSED
         };
-        out.push(Self::rpc(serial, header, |w| {
-            w.write_bool(hit_player && play_audio);
-        }));
+        Self::route_attack_feedback(
+            serial, header, hit_player && play_audio, qa_owner_audio_disabled(), out,
+        );
+    }
+
+    fn route_attack_feedback(
+        serial: u16,
+        header: u8,
+        play_audio: bool,
+        owner_audio_qa: bool,
+        out: &mut Vec<Effect>,
+    ) {
+        // Only a true Flesh world-confirmation is split. Each recipient still
+        // receives exactly one identical result kind with its own audio bool.
+        // The trigger, hitmarker, damage, and all other item RPCs are unchanged.
+        if owner_audio_qa && header == msg::ATTACK_PERFORMED_HIT_FLESH && play_audio {
+            out.push(Self::rpc_to(serial, header, To::Owner, |w| {
+                w.write_bool(false);
+            }));
+            out.push(Self::rpc_to(serial, header, To::AllButOwner, |w| {
+                w.write_bool(true);
+            }));
+        } else {
+            out.push(Self::rpc(serial, header, |w| {
+                w.write_bool(play_audio);
+            }));
+        }
     }
 
     /// `AlwaysUpdate`: broadcast a changed CanResurrect status.
@@ -468,5 +520,41 @@ pub fn respawn_role_with_counts(
             }
         }
         _ => respawn_role_for(killer_role, victim_role, victim_team),
+    }
+}
+
+#[cfg(test)]
+mod owner_audio_qa_tests {
+    use super::*;
+
+    fn routed(header: u8, audio: bool, qa: bool) -> Vec<(To, Vec<u8>)> {
+        let mut out = Vec::new();
+        Scp1509s::route_attack_feedback(41, header, audio, qa, &mut out);
+        out.into_iter()
+            .map(|event| match event {
+                Effect::SerialRpc {
+                    serial, item_type, to, payload,
+                } => {
+                    assert_eq!(serial, 41);
+                    assert_eq!(item_type, crate::inventory::item::SCP1509);
+                    (to, payload)
+                }
+                _ => panic!("unexpected feedback event"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn owner_audio_qa_splits_only_the_confirmed_flesh_bool() {
+        let flesh = msg::ATTACK_PERFORMED_HIT_FLESH;
+        assert_eq!(routed(flesh, true, false), vec![(To::All, vec![flesh, 1])]);
+        assert_eq!(
+            routed(flesh, true, true),
+            vec![(To::Owner, vec![flesh, 0]), (To::AllButOwner, vec![flesh, 1])]
+        );
+        for header in [flesh, msg::ATTACK_PERFORMED_HIT_WALL, msg::ATTACK_PERFORMED_HIT_MISSED] {
+            assert_eq!(routed(header, false, false), routed(header, false, true));
+            assert_eq!(routed(header, false, true), vec![(To::All, vec![header, 0])]);
+        }
     }
 }

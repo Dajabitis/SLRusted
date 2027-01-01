@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rspark: {{date}}</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: light-dark(#ffffff, #191919);
+    --text: light-dark(#191919, #efefef);
+    --quiet: light-dark(#666666, #9c9c9c);
+    --line: light-dark(#e2e2e2, #353535);
+    --average: light-dark(#257de0, #338ced);
+    --slowest: light-dark(#f47230, #e76624);
+    --game: light-dark(#257de0, #338ced);
+    --plugins: light-dark(#e0602a, #e76624);
+    --slforge: light-dark(#c93a78, #e24d8b);
+    --network: light-dark(#1f8f6b, #2fa37c);
+    --other: light-dark(#7a63d8, #9887ef);
+    --rest: light-dark(#707070, #929292);
+    --long: light-dark(#9a6200, #e0a030);
+    --too-long: light-dark(#c92f30, #f07a7a);
+  }
+  body {
+    max-width: 860px;
+    margin: 40px auto 60px;
+    padding: 0 20px;
+    background: var(--page);
+    color: var(--text);
+    font: 15px/1.5 system-ui, sans-serif;
+  }
+  h1 { margin: 0; font-size: 22px; }
+  h2 { margin: 40px 0 8px; font-size: 16px; }
+  p { margin: 4px 0 12px; }
+  footer { margin-top: 48px; font-size: 13px; }
+  .quiet { color: var(--quiet); }
+
+  .game { --color: var(--game); }
+  .plugins, .labapi { --color: var(--plugins); }
+  .slforge { --color: var(--slforge); }
+  .network { --color: var(--network); }
+  .other { --color: var(--other); }
+  .rest { --color: var(--rest); }
+
+  /* A word with a description */
+  .help {
+    position: relative;
+    outline: none;
+    text-decoration: underline dotted color-mix(in srgb, currentColor 45%, transparent);
+    text-underline-offset: 4px;
+    cursor: help;
+  }
+  .info {
+    position: absolute;
+    z-index: 1;
+    top: calc(100% + 8px);
+    left: 0;
+    visibility: hidden;
+    width: max-content;
+    max-width: 240px;
+    padding: 8px 12px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--page);
+    box-shadow: 0 4px 14px rgb(0 0 0 / 0.3);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: normal;
+    line-height: 1.45;
+    text-align: left;
+    pointer-events: none;
+  }
+  .help.right .info { right: 0; left: auto; }
+  .help:is(:hover, :focus-visible) .info { visibility: visible; }
+
+  .idle { margin: 18px 0 0; padding: 10px 14px; border-radius: 0 6px 6px 0; background: color-mix(in srgb, var(--long) 13%, transparent); box-shadow: inset 4px 0 var(--long); font-size: 14px; }
+  .idle b { color: var(--long); font-weight: 600; }
+
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin-top: 22px; }
+  .tiles div { padding: 9px 14px; border-radius: 0 6px 6px 0; background: color-mix(in srgb, var(--color) 13%, transparent); box-shadow: inset 4px 0 var(--color); }
+  .tiles small { display: block; color: var(--quiet); font-size: 13px; }
+  .tiles strong { color: var(--color); font-size: 20px; font-weight: 600; }
+
+  figure { margin: 0; padding: 14px 16px 10px 8px; border-radius: 6px; background: color-mix(in srgb, var(--text) 4%, transparent); }
+  figcaption { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-bottom: 8px; padding-left: 12px; color: var(--quiet); font-size: 13px; }
+  figcaption i { display: inline-block; width: 14px; height: 2px; margin-right: 6px; vertical-align: middle; }
+  svg { display: block; width: 100%; height: auto; }
+  svg text { fill: var(--quiet); font-size: 12px; }
+  .grid { stroke: var(--line); }
+  .limit { stroke: var(--quiet); stroke-dasharray: 4 4; }
+  .zone { fill: var(--too-long); fill-opacity: 0.07; }
+  .under-average { fill: var(--average); fill-opacity: 0.14; }
+  .under-slowest { fill: var(--slowest); fill-opacity: 0.14; }
+  svg .max { fill: var(--too-long); }
+  .limit-label { font-weight: 600; }
+  .average, .slowest { fill: none; stroke-width: 2; stroke-linejoin: round; }
+  .average { stroke: var(--average); }
+  .slowest { stroke: var(--slowest); }
+  .hover { fill: transparent; }
+  .tip { opacity: 0; pointer-events: none; }
+  .point:hover .tip { opacity: 1; }
+  .tip line { stroke: var(--quiet); }
+  .tip rect { fill: var(--page); stroke: var(--line); }
+  .tip circle { stroke: var(--page); stroke-width: 2; }
+  .tip .dot { stroke: none; }
+  .tip text { fill: var(--text); }
+  .tip .when { fill: var(--quiet); }
+  .tip .val { font-weight: 600; font-variant-numeric: tabular-nums; }
+
+  .tick { display: flex; gap: 2px; height: 30px; border-radius: 4px; background: var(--line); overflow: hidden; }
+  .tick span { overflow: hidden; background: var(--color); color: #ffffff; font-size: 13px; font-weight: 600; line-height: 30px; text-indent: 8px; }
+  .ends { display: flex; justify-content: space-between; margin: 4px 0 22px; color: var(--quiet); font-size: 13px; }
+
+  /* Both tables */
+  .row, .moment { display: grid; align-items: center; font-size: 14px; list-style: none; }
+  .row { grid-template-columns: 1fr 58px 90px 62px 90px 90px 84px; padding: 7px 12px 7px 0; }
+  .moment { grid-template-columns: 96px 46px 84px 1fr 330px; column-gap: 14px; padding: 8px 14px 8px 0; }
+  :is(.row, .moment) b { overflow-wrap: anywhere; font-weight: 600; }
+  :is(.row, .moment) > b:first-child { padding-left: 40px; }
+  :is(.row, .moment) i { font-style: normal; font-variant-numeric: tabular-nums; text-align: right; }
+  .row .none { color: var(--quiet); }
+  .head { border-bottom: 1px solid var(--line); color: var(--quiet); font-size: 13px; }
+  .head b { font-weight: normal; overflow-wrap: normal; }
+  .row.head { padding-block: 3px; }
+  .row.head > b:first-child { padding-left: 16px; }
+  .moment.head { margin-bottom: 6px; padding-block: 3px; }
+  .moment.head > b:first-child { padding-left: 46px; }
+  .key { margin-top: 12px; font-size: 13px; }
+
+  mark { display: inline-block; margin-right: -7px; padding: 0 7px; border-radius: 9px; font-size: 13px; line-height: 19px; }
+  .long { background: color-mix(in srgb, var(--long) 18%, transparent); color: var(--long); }
+  .too-long { background: color-mix(in srgb, var(--too-long) 20%, transparent); color: var(--too-long); font-weight: 600; }
+  .key mark { margin-right: 4px; }
+
+  /* What can be opened */
+  summary { cursor: pointer; }
+  summary:focus-visible { outline: 2px solid var(--color); outline-offset: -2px; }
+  summary::-webkit-details-marker { display: none; }
+  summary > b:first-child { display: flex; align-items: center; }
+  summary > b:first-child::before {
+    content: "";
+    flex: none;
+    width: 6px;
+    height: 6px;
+    margin: 0 13px 0 -21px;
+    border: solid var(--color);
+    border-width: 0 2px 2px 0;
+    transform: rotate(-45deg);
+  }
+  details[open] > summary > b:first-child::before { border-color: var(--quiet); transform: translateY(-2px) rotate(45deg); }
+  .plugin, .slow { margin: 4px 0; border-radius: 6px; outline: 1px solid transparent; outline-offset: -1px; overflow: hidden; }
+  :is(.plugin, .slow)[open] { margin: 8px 0; outline-color: color-mix(in srgb, var(--color) 42%, transparent); }
+  :is(.plugin, .slow)[open] > summary, :is(.plugin, .slow) > summary:hover, .method:hover { background: color-mix(in srgb, var(--color) 17%, transparent); }
+
+  .part { margin-top: 6px; background: color-mix(in srgb, var(--color) 13%, transparent); box-shadow: inset 4px 0 var(--color); }
+  .part b, .part i:first-of-type { color: var(--color); font-weight: 600; }
+  .piece { margin-top: 4px; border-radius: 6px; background: color-mix(in srgb, var(--color) 6%, transparent); }
+  .piece > b:first-child { padding-left: 62px; font-weight: 500; }
+  .group { margin: 6px 0; }
+  .group > summary { border-radius: 6px; background: color-mix(in srgb, var(--color) 11%, transparent); }
+  .group > summary:hover { background: color-mix(in srgb, var(--color) 18%, transparent); }
+  .group > summary > b:first-child { padding-left: 62px; color: var(--color); }
+  .plugin { background: color-mix(in srgb, var(--color) 6%, transparent); }
+  .plugin .row > b:first-child { padding-left: 84px; font-weight: 500; }
+  .plugin[open] > summary mark { background: none; }
+  .plugin .method { padding-block: 3px; font-size: 13px; }
+  .plugin .method:first-child { padding-top: 9px; }
+  .plugin .method:last-child { padding-bottom: 11px; }
+  .plugin .method > b:first-child { font-weight: normal; }
+  .method b span { color: var(--quiet); }
+  .method mark { font-size: 12px; line-height: 17px; }
+  .bar { display: block; height: 8px; margin-left: 14px; border-radius: 4px; background: var(--line); overflow: hidden; }
+  .bar span { display: block; height: 100%; border-radius: 4px; background: var(--color); }
+  .plugin .bar span { min-width: 4px; }
+  .method .bar { height: 5px; }
+  .method .bar span { background: color-mix(in srgb, var(--color) 70%, transparent); }
+
+  .slow { background: color-mix(in srgb, var(--color) 7%, transparent); }
+  .slow .one { padding-block: 4px; font-size: 13px; }
+  .slow .one:first-child { padding-top: 10px; }
+  .slow .one:last-child { padding-bottom: 12px; }
+  .because { color: var(--color); }
+  .one .because { display: flex; justify-content: space-between; gap: 12px; }
+  .one .because i { flex: none; color: var(--text); font-weight: normal; }
+  .call { color: var(--text); font-weight: normal; }
+  .call span { color: var(--quiet); }
+  .length { position: relative; display: block; height: 10px; border-radius: 5px; background: var(--line); }
+  .one .length { height: 6px; }
+  .took { display: block; height: 100%; border-radius: 5px; background: color-mix(in srgb, var(--color) 38%, transparent); overflow: hidden; }
+  .took span { display: block; height: 100%; background: var(--color); }
+  .length u { position: absolute; top: -4px; bottom: -4px; border-left: 2px dashed var(--quiet); }
+
+  @media (max-width: 720px) {
+    .row { grid-template-columns: 1fr 52px 84px 84px; }
+    .row i:nth-of-type(3), .row i:nth-of-type(4), .bar { display: none; }
+    .moment { grid-template-columns: 86px 40px 76px minmax(0, 1fr); }
+    .moment.one { grid-template-columns: 32px 0 68px minmax(0, 1fr); }
+    .length, .moment.head > div { display: none; }
+    /* As wide as the page, or it would hang over its edge */
+    .help { position: static; }
+    .help .info, .help.right .info { top: auto; right: 20px; left: 20px; width: auto; max-width: none; margin-top: 8px; }
+  }
+  @media (max-width: 520px) {
+    .row { grid-template-columns: 1fr 48px 76px; padding-right: 10px; }
+    .row i:nth-of-type(2) { display: none; }
+    .row > b:first-child { padding-left: 30px; }
+    .group > summary > b:first-child, .piece > b:first-child { padding-left: 38px; }
+    .plugin .row > b:first-child { padding-left: 46px; }
+    .moment { grid-template-columns: 66px 28px 72px minmax(0, 1fr); column-gap: 12px; }
+    .moment.one { grid-template-columns: 4px 0 62px minmax(0, 1fr); }
+    .moment > b:first-child { padding-left: 32px; }
+    .moment.head > b:first-child { padding-left: 32px; }
+    .one .because { flex-wrap: wrap; column-gap: 12px; row-gap: 0; }
+    .tick span { font-size: 0; }
+    figure { overflow-x: auto; }
+    svg { min-width: 600px; }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    /* The page draws itself */
+    svg > :is(polyline, polygon) { animation: grow 1.4s ease-out backwards; }
+    :is(.part, .piece, .group > summary, .plugin > summary) .bar span, .slow > summary .took { animation: grow 0.6s 0.15s ease-out backwards; }
+
+    /* Opening and closing */
+    details::details-content {
+      display: grid;
+      grid-template-rows: 0fr;
+      opacity: 0;
+      transition: grid-template-rows 0.24s ease, opacity 0.2s ease, content-visibility 0.24s allow-discrete;
+    }
+    details[open]::details-content { grid-template-rows: 1fr; opacity: 1; }
+    .in { min-height: 0; overflow: hidden; }
+    details[open] > .in { overflow: visible; animation: clip 0.24s; }
+    .plugin, .slow { transition: margin 0.22s ease, outline-color 0.22s; }
+    summary > b:first-child::before { transition: transform 0.22s ease, border-color 0.22s; }
+    .row, .moment, mark { transition: background-color 0.2s; }
+
+    /* Descriptions */
+    .info { opacity: 0; transform: translateY(-4px); transition: opacity 0.14s, transform 0.14s, visibility 0.14s; }
+    .help:is(:hover, :focus-visible) .info { opacity: 1; transform: none; }
+    .tip { transition: opacity 0.12s; }
+  }
+  .in > :is(.group, .plugin):last-child { margin-bottom: 0; }
+  @keyframes grow { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
+  @keyframes clip { from, to { overflow: hidden; } }
+</style>
+</head>
+<body>
+
+<h1>Server profile</h1>
+<p class="quiet">{{date}}, {{lasted}}, SLRusted {{version}}</p>
+{{idle}}
+
+<div class="tiles">
+{{summary}}
+</div>
+
+<h2>Tick time</h2>
+{{chart}}
+
+<h2>Where the time goes</h2>
+{{tick}}
+<div class="row head">
+  <b>What</b>
+  <i><span class="help right" tabindex="0">Share<span class="info">How much of the time used went here.</span></span></i>
+  <i><span class="help right" tabindex="0">Per tick<span class="info">Its time spread over all ticks.</span></span></i>
+  <i><span class="help right" tabindex="0">Calls<span class="info">How often it ran during the recording.</span></span></i>
+  <i><span class="help right" tabindex="0">Average<span class="info">How long one call took on average.</span></span></i>
+  <i><span class="help right" tabindex="0">Longest<span class="info">The longest single call. A long one can be felt as lag, even when the share is small.</span></span></i>
+</div>
+{{tree}}
+<p class="key quiet">Click a row with an arrow to open it. A bar is the part of what is above it. Longest: <mark class="long">from 2 ms</mark> <mark class="too-long">from 5 ms</mark></p>
+
+<h2>Slowest ticks</h2>
+<div class="moment head">
+  <b><span class="help" tabindex="0">When<span class="info">Time since the recording began.</span></span></b>
+  <i><span class="help" tabindex="0">Ticks<span class="info">How many of the ten slowest ticks were in that second.</span></span></i>
+  <i><span class="help" tabindex="0">Slowest<span class="info">The longest of them. The bright part of the bar is what it was mostly busy with.</span></span></i>
+  <div></div>
+  <b><span class="help right" tabindex="0">Because of<span class="info">What took most of that tick. For plugins, the call that took longest.</span></span></b>
+</div>
+{{slowest}}
+
+<footer class="quiet">
+  <p>Made by the server's own <code>rspark</code> command. There are no names, ids or addresses of players in it.</p>
+</footer>
+
+</body>
+</html>

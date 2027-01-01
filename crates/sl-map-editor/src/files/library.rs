@@ -14,12 +14,29 @@ use crate::files::yaml::Yaml;
 /// The largest mesh or material file `mp objimport` reads.
 const MAX_MESH_BYTES: u64 = 64 << 20;
 
+/// When a file was changed and how long it is; none if it is not there.
+pub type Stamp = Option<(SystemTime, u64)>;
+
+fn stamp(path: &Path) -> Stamp {
+    let file = path.metadata().ok()?;
+    Some((file.modified().ok()?, file.len()))
+}
+
+/// The stamps of a schematic's file and of its `-Animators.json`.
+pub type SchematicStamp = (Stamp, Stamp);
+
+fn schematic_stamp(path: &Path) -> SchematicStamp {
+    let name = stem(path).unwrap_or_default();
+    let companion = path.with_file_name(format!("{name}-Animators.json"));
+    (stamp(path), stamp(&companion))
+}
+
 /// The maps and schematics folders.
 #[derive(Debug, Default)]
 pub struct Library {
     pub root: PathBuf,
-    /// Parsed schematics by name, with their file's time: a grabbed object is placed many times.
-    parsed: HashMap<String, (PathBuf, Option<SystemTime>, Arc<Schematic>)>,
+    /// Parsed schematics by name, with their files' stamps: a grabbed object is placed many times.
+    parsed: HashMap<String, (PathBuf, SchematicStamp, Arc<Schematic>)>,
 }
 
 /// A name that is a file's, not a path.
@@ -114,9 +131,14 @@ impl Library {
         names
     }
 
-    pub fn map_time(&self, name: &str) -> Option<SystemTime> {
-        let file = self.map_path(name).metadata();
-        file.and_then(|m| m.modified()).ok()
+    pub fn map_stamp(&self, name: &str) -> Stamp {
+        stamp(&self.map_path(name))
+    }
+
+    /// The stamps a schematic was read with, and those its files have now.
+    pub fn schematic_stamps(&self, name: &str) -> Option<(SchematicStamp, SchematicStamp)> {
+        let (path, read, _) = self.parsed.get(name)?;
+        Some((*read, schematic_stamp(path)))
     }
 
     pub fn read_map(&self, name: &str) -> Result<Yaml, String> {
@@ -135,10 +157,9 @@ impl Library {
     }
 
     pub fn read_schematic(&mut self, name: &str) -> Result<Arc<Schematic>, String> {
-        let modified = |path: &Path| path.metadata().and_then(|m| m.modified()).ok();
-        if let Some((path, time, schematic)) = self.parsed.get(name)
+        if let Some((path, read, schematic)) = self.parsed.get(name)
             && path.exists()
-            && *time == modified(path)
+            && *read == schematic_stamp(path)
         {
             return Ok(schematic.clone());
         }
@@ -147,7 +168,7 @@ impl Library {
             .into_iter()
             .find(|path| path.file_name().is_some_and(|f| f == file.as_str()))
             .ok_or_else(|| format!("Failed to load schematic data: File {file} does not exist!"))?;
-        let time = modified(&path);
+        let read = schematic_stamp(&path);
         let text = std::fs::read_to_string(&path)
             .map_err(|e| format!("Failed to load schematic data: {file}: {e}"))?;
         let mut schematic = Schematic::parse(&text).map_err(|e| {
@@ -164,7 +185,7 @@ impl Library {
         }
         let schematic = Arc::new(schematic);
         self.parsed
-            .insert(name.to_owned(), (path, time, schematic.clone()));
+            .insert(name.to_owned(), (path, read, schematic.clone()));
         Ok(schematic)
     }
 

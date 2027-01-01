@@ -3,6 +3,7 @@
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 TOOL_DIR = Path(__file__).resolve().parent.parent
@@ -82,6 +83,13 @@ class LoadInputsTests(unittest.TestCase):
     def test_missing_input_file_raises_input_error(self):
         with self.assertRaises(InputError):
             load_inputs((FIXTURES / "does-not-exist.ndjson",), ())
+
+    def test_diagnostic_file_decode_failure_is_reported_as_input_error(self):
+        failure = UnicodeDecodeError("utf-8", b"x", 0, 1, "synthetic decode failure")
+        with mock.patch.object(Path, "read_text", side_effect=failure):
+            with self.assertRaisesRegex(InputError, "cannot read input") as cm:
+                load_inputs((FIXTURES / "synthetic-session.ndjson",), ())
+        self.assertIs(cm.exception.__cause__, failure)
 
     def test_input_files_keep_given_order(self):
         documents, _, paths = load_inputs(

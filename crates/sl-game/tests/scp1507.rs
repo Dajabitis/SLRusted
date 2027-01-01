@@ -15,7 +15,8 @@ macro_rules! strict_fixture_missing {
         eprintln!("skipped: missing fixture");
     }};
 }
-use std::path::Path;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mirror_proto::{NetworkReader, NetworkWriter, message_id, unbatch, unpack};
@@ -92,8 +93,19 @@ struct Fixture {
     ready: Vec<(ConnectionId, String)>,
 }
 
+fn fixture_root() -> PathBuf {
+    std::env::var_os("SLRUSTED_TEST_DATA").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"),
+        PathBuf::from,
+    )
+}
+
 fn fixture() -> Option<Fixture> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    fixture_with_players(2)
+}
+
+fn fixture_with_players(count: ConnectionId) -> Option<Fixture> {
+    let root = fixture_root();
     let paths = [
         root.join("schema/schema.json"),
         root.join("world/identities.json"),
@@ -138,7 +150,7 @@ fn fixture() -> Option<Fixture> {
     let item_data =
         sl_game::inventory::ItemData::parse(&std::fs::read_to_string(&paths[4]).unwrap()).unwrap();
     session.set_inventories(sl_game::inventory::Inventories::new(item_data));
-    for conn in [1, 2] {
+    for conn in 1..=count {
         server.on_connected(conn, 0.0);
         players
             .on_add_player(&mut world, &mut server, conn, 0.0)
@@ -148,10 +160,9 @@ fn fixture() -> Option<Fixture> {
     }
     session.set_nickname(1, "Flamingo".into());
     session.set_nickname(2, "Victim".into());
-    let ready = vec![
-        (1, "ID_Offline_1".to_owned()),
-        (2, "ID_Offline_2".to_owned()),
-    ];
+    let ready: Vec<_> = (1..=count)
+        .map(|conn| (conn, format!("ID_Offline_{conn}")))
+        .collect();
     session.update(&players, &mut world, &mut server, &ready, 0.0);
     Some(Fixture {
         server,
@@ -202,7 +213,7 @@ impl Fixture {
         let msg = SubroutineMessage {
             index,
             target: self.players.get(owner).unwrap().player_id,
-            role: role::FLAMINGO,
+            role: self.session.role(owner).unwrap().role,
             payload,
         };
         let mut w = NetworkWriter::new();
@@ -498,4 +509,394 @@ fn no_holiday_means_no_flamingo_spawner() {
     f.spawn_roles(0.5);
     assert!(!f.session.start_flamingo_spawner(2));
     assert!(!f.session.flamingo_spawner_active());
+}
+
+/// One continuous owner/observer trace at the ordinary client attack cadence.
+/// The test checks *actual in-memory Session emissions*; its animation/audio
+/// projection is the exact stock 15.0 ScpAttackAbilityBase/Scp1507Model event
+/// contract, not execution of the Unity renderer.
+#[test]
+#[ignore = "requires exact privately admitted PB2 roles/schema/world fixture"]
+fn pb2_flamingo_peck_continuous_owner_observer_trace() {
+    let data = fixture_root();
+    let roles = std::fs::read(data.join("world/roles.json")).expect("exact PB2 roles fixture");
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&roles)),
+        "ff51fea79307a98fa52b14cda5fa0e47644fac060d48e77304cde0f3db1754d4"
+    );
+    let mut f = fixture_with_players(4).expect("strict PB2 fixture, 4 in-memory players");
+    assert_eq!((f.params.attack, f.params.peck_audio), (4, 5));
+    assert_eq!(
+        (f.params.peck_damage, f.params.alpha_peck_damage),
+        (20.0, 25.0)
+    );
+    assert!((f.params.detection_radius - 0.7).abs() < 1e-6);
+    assert!((f.params.detection_offset - 0.5).abs() < 1e-6);
+    f.spawn_roles(0.5);
+    trace_role(&mut f, 3, role::CLASS_D, 0.6);
+    trace_role(&mut f, 4, role::SPECTATOR, 0.6);
+    f.session.set_nickname(4, "Independent observer".into());
+    f.tick(1.6);
+
+    const HUMAN: ConnectionId = 2;
+    const OTHER: ConnectionId = 3;
+    const OWNER: ConnectionId = 1;
+    const OBSERVER: ConnectionId = 4;
+    const FAR: [f32; 3] = [3.0, 0.0, 3.0];
+    const FRONT: [f32; 3] = [0.0, 0.0, 0.6];
+    let mut failures = Vec::new();
+    let mut cases = 0;
+
+    // Stock key-down: owner starts .6s client cooldown, sends trigger, then
+    // normal AttackDelay=0 execution on next Update. Remote receives empty
+    // trigger then exactly one final result. Benign varying one-way delay
+    // preserves .6s local clicks and tests tolerant server timing without
+    // sending malformed or artificially rapid input.
+    let cases_spec = [
+        (
+            "empty swing",
+            2.0,
+            0.033,
+            None,
+            FAR,
+            FAR,
+            0,
+            Some(false),
+            0.0,
+            0.0,
+        ),
+        (
+            "human hit",
+            2.6,
+            0.017,
+            None,
+            FRONT,
+            FAR,
+            2,
+            None,
+            20.0,
+            0.0,
+        ),
+        // Friendly flock member in front of an enemy: same-team selection
+        // must not steal the single-target attack.
+        (
+            "flock member before enemy",
+            3.2,
+            0.058,
+            Some(role::FLAMINGO),
+            [0.0, 0.0, 0.8],
+            [0.0, 0.0, 0.2],
+            2,
+            None,
+            20.0,
+            0.0,
+        ),
+        (
+            "enemy SCP",
+            3.8,
+            0.025,
+            Some(role::SCP_173),
+            FAR,
+            FRONT,
+            2,
+            None,
+            0.0,
+            40.0,
+        ),
+        // Both normal humans within sphere: camera-aligned farther target
+        // must win over the nearer off-axis target (stock GetPrimaryTarget).
+        (
+            "camera alignment beats distance",
+            4.4,
+            0.067,
+            Some(role::CLASS_D),
+            [0.5, 0.0, 0.25],
+            [0.0, 0.0, 0.85],
+            2,
+            None,
+            0.0,
+            20.0,
+        ),
+        (
+            "ordinary rejected damage",
+            5.0,
+            0.033,
+            None,
+            FRONT,
+            FAR,
+            8,
+            None,
+            0.0,
+            0.0,
+        ),
+    ];
+    for (
+        name,
+        local,
+        lag,
+        other_role,
+        human_pos,
+        other_pos,
+        result,
+        audio,
+        human_damage,
+        other_damage,
+    ) in cases_spec
+    {
+        f.tick(local);
+        if let Some(role) = other_role {
+            trace_role(&mut f, OTHER, role, local);
+        }
+        if name == "ordinary rejected damage" {
+            // Deliberately invulnerable synthetic target in this in-memory
+            // test: stock PlayerStats.DealDamage returns false normally.
+            f.session.set_admin_flag(
+                HUMAN,
+                sl_game::session::admin::admin_flag::GOD_MODE,
+                true,
+                &f.players,
+                &mut f.server,
+                local,
+            );
+        }
+        trace_place(&mut f, OWNER, [0.0, 0.0, 0.0], local);
+        trace_place(&mut f, HUMAN, human_pos, local);
+        trace_place(&mut f, OTHER, other_pos, local);
+        received(&mut f.server, local); // discard setup/role-state updates, not attack effects
+        let before_h = trace_vitality(&f, HUMAN);
+        let before_o = trace_vitality(&f, OTHER);
+        let before_owner = trace_vitality(&f, OWNER);
+        let rpcs = trace_click(&mut f, OWNER, &[HUMAN, OTHER], local, lag);
+        let after_h = trace_vitality(&f, HUMAN);
+        let after_o = trace_vitality(&f, OTHER);
+        let after_owner = trace_vitality(&f, OWNER);
+        let expected = trace_expected(f.params.attack, f.params.peck_audio, result, audio);
+        eprintln!(
+            "PECK {name:>30} local={local:.3} trigger_arrival={:.3} result_arrival={:.3} human {:.1}->{:.1}, other {:.1}->{:.1}, owner {:?}, observer {:?}",
+            local + lag,
+            local + lag + 1.0 / 120.0,
+            before_h,
+            after_h,
+            before_o,
+            after_o,
+            rpcs[0],
+            rpcs[1]
+        );
+        for (recipient, actual) in [OWNER, OBSERVER].into_iter().zip(rpcs) {
+            if actual != expected {
+                failures.push(format!(
+                    "{name} conn={recipient} RPC expected {expected:?}, found {actual:?}"
+                ));
+            }
+            // Exact client OnAttacked model: one byte result invokes exactly
+            // one Attack animator trigger. Empty trigger has no Attack anim.
+            let animations = actual
+                .iter()
+                .filter(|(index, payload)| *index == f.params.attack && payload.len() == 1)
+                .count();
+            if animations != 1 {
+                failures.push(format!(
+                    "{name} conn={recipient} projected attack animations={animations}, expected one"
+                ));
+            }
+        }
+        for (label, before, after, damage) in [
+            ("human", before_h, after_h, human_damage),
+            ("other", before_o, after_o, other_damage),
+            ("owner", before_owner, after_owner, 0.0),
+        ] {
+            if (before - after - damage).abs() > 0.05 {
+                failures.push(format!(
+                    "{name} {label} vitality {before}->{after}, expected damage {damage}"
+                ));
+            }
+        }
+        if name == "ordinary rejected damage" {
+            f.session.set_admin_flag(
+                HUMAN,
+                sl_game::session::admin::admin_flag::GOD_MODE,
+                false,
+                &f.players,
+                &mut f.server,
+                local + lag + 0.02,
+            );
+        }
+        cases += 1;
+    }
+
+    // Near-death ordinary hit. Stock KilledPlayer=6 includes AttackedPlayer;
+    // result drives kill sound (where authored) and one attack animator event.
+    let local = 5.6;
+    f.tick(local);
+    trace_role(&mut f, HUMAN, role::CLASS_D, local);
+    trace_place(&mut f, OWNER, [0.0; 3], local);
+    trace_place(&mut f, HUMAN, FRONT, local);
+    trace_place(&mut f, OTHER, FAR, local);
+    assert!(
+        f.session
+            .set_health(HUMAN, 10.0, &f.players, &mut f.server, local)
+    );
+    received(&mut f.server, local);
+    let actual = trace_click(&mut f, OWNER, &[HUMAN, OTHER], local, 0.025);
+    let expected = trace_expected(f.params.attack, f.params.peck_audio, 6, None);
+    eprintln!(
+        "PECK kill local={local:.3}, owner={:?}, observer={:?}, victim_alive={}",
+        actual[0],
+        actual[1],
+        f.session.role(HUMAN).unwrap().is_alive()
+    );
+    if f.session.role(HUMAN).unwrap().is_alive() {
+        failures.push("near-death victim survived".into());
+    }
+    for (conn, events) in [OWNER, OBSERVER].into_iter().zip(actual) {
+        if events != expected {
+            failures.push(format!(
+                "kill conn={conn} expected={expected:?}, actual={events:?}"
+            ));
+        }
+    }
+    cases += 1;
+
+    // Fresh Alpha role: same authored sync indexes/camera events, 25 damage.
+    let local = 6.2;
+    f.tick(local);
+    trace_role(&mut f, OWNER, role::ALPHA_FLAMINGO, local);
+    trace_role(&mut f, HUMAN, role::CLASS_D, local);
+    trace_place(&mut f, OWNER, [0.0; 3], local);
+    trace_place(&mut f, HUMAN, FRONT, local);
+    trace_place(&mut f, OTHER, FAR, local);
+    received(&mut f.server, local);
+    let before = trace_vitality(&f, HUMAN);
+    let actual = trace_click(&mut f, OWNER, &[HUMAN, OTHER], local, 0.033);
+    let after = trace_vitality(&f, HUMAN);
+    let expected = trace_expected(f.params.attack, f.params.peck_audio, 2, None);
+    eprintln!(
+        "PECK alpha local={local:.3}, human vitality {before}->{after}, owner={:?}, observer={:?}",
+        actual[0], actual[1]
+    );
+    if (before - after - 25.0).abs() > 0.05 {
+        failures.push(format!("alpha damage {before}->{after}, expected 25"));
+    }
+    for (conn, events) in [OWNER, OBSERVER].into_iter().zip(actual) {
+        if events != expected {
+            failures.push(format!(
+                "alpha conn={conn} expected={expected:?}, actual={events:?}"
+            ));
+        }
+    }
+    cases += 1;
+    eprintln!(
+        "PB2 peck trace {cases} normal clicks, owner/observer actual RPCs, modeled animation/audio; no live renderer/network. Mismatches: {failures:#?}"
+    );
+    assert!(
+        failures.is_empty(),
+        "PB2 ordinary peck trace divergences: {}",
+        failures.join("; ")
+    );
+}
+
+fn trace_role(f: &mut Fixture, conn: ConnectionId, kind: i8, now: f64) {
+    let mut rng = rand::thread_rng();
+    f.session.set_role(
+        conn,
+        kind,
+        &f.players,
+        &mut f.world,
+        &mut f.server,
+        now,
+        &mut rng,
+    );
+}
+fn trace_place(f: &mut Fixture, conn: ConnectionId, pos: [f32; 3], now: f64) {
+    assert!(f.session.teleport(conn, pos, &mut f.server, now));
+    // Normal look movement packet, no position claim; placement above is an
+    // explicit local test fixture teleport. Zero yaw / level pitch.
+    let data = SyncData {
+        movement_state: 0,
+        position: None,
+        rotation: Some((0, 32768)),
+        custom: false,
+    };
+    let mut w = NetworkWriter::new();
+    data.write(&mut w);
+    assert!(f.session.on_fpc_from_client(conn, w.as_bytes()));
+    assert_eq!(f.session.role(conn).unwrap().position, pos);
+}
+fn trace_vitality(f: &Fixture, conn: ConnectionId) -> f32 {
+    let h = f
+        .session
+        .health(conn)
+        .expect("ordinary living test character");
+    h.health + h.hume_shield
+}
+type PeckRpcs = Vec<(u8, Vec<u8>)>;
+fn trace_expected(attack: u8, audio_id: u8, result: u8, audio: Option<bool>) -> PeckRpcs {
+    // Stock PB2: trigger RPC, optional miss/door audio callback, ONE final
+    // result RPC (older 14.2.8 had a second final; do not copy it).
+    let mut out = vec![(attack, vec![])];
+    if let Some(door) = audio {
+        out.push((audio_id, vec![u8::from(door)]));
+    }
+    out.push((attack, vec![result]));
+    out
+}
+fn trace_click(
+    f: &mut Fixture,
+    owner: ConnectionId,
+    candidates: &[ConnectionId],
+    local: f64,
+    lag: f64,
+) -> [PeckRpcs; 2] {
+    let trigger = local + lag;
+    let execute = trigger + 1.0 / 120.0;
+    let mut w = NetworkWriter::new();
+    RelativePosition::NONE.write(&mut w);
+    f.send(owner, f.params.attack, w.into_bytes(), trigger);
+    let mut packets = received(&mut f.server, trigger);
+    let me = f.session.role(owner).unwrap();
+    let mut w = NetworkWriter::new();
+    let pos = f.session.waypoints_relative(me.position);
+    assert_ne!(pos.waypoint, 0);
+    pos.write(&mut w);
+    w.write_bytes(&[0, 0, 0, 127]);
+    // Exact ordinary client serialization includes nearby enemy FPC roles;
+    // use only their actual fixture positions. No synthetic stale/invalid input.
+    let range2 = (f.params.detection_offset + f.params.detection_radius).powi(2);
+    for &candidate in candidates {
+        let Some(other) = f.session.role(candidate) else {
+            continue;
+        };
+        if !sl_game::roles::is_enemy(f.session.team_of(owner), f.session.team_of(candidate))
+            || sl_game::geometry::sqr_distance(me.position, other.position) > range2
+        {
+            continue;
+        }
+        write_player_id(&mut w, f.players.get(candidate).unwrap().player_id);
+        f.session.waypoints_relative(other.position).write(&mut w);
+    }
+    f.send(owner, f.params.attack, w.into_bytes(), execute);
+    packets.extend(received(&mut f.server, execute));
+    // MirrorServer queues subroutine RPCs until its normal 60 Hz send tick.
+    // The trigger and zero-delay execution are one 120 Hz owner frame apart;
+    // flush one actual send interval after execution, not an extra attack RPC.
+    let send_interval = 1.0 / f64::from(ServerConfig::default().send_rate);
+    packets.extend(received(&mut f.server, execute + send_interval + 0.001));
+    let owner_id = f.players.get(owner).unwrap().player_id;
+    let owner_role = f.session.role(owner).unwrap().role;
+    [owner, 4].map(|conn| {
+        packets
+            .iter()
+            .filter_map(|(recipient, message)| {
+                if *recipient != conn || unpack(message).ok()?.0 != message_id(SUBROUTINE_MESSAGE) {
+                    return None;
+                }
+                let msg = SubroutineMessage::read(&mut NetworkReader::new(unpack(message).ok()?.1))
+                    .ok()?;
+                (msg.target == owner_id
+                    && msg.role == owner_role
+                    && [f.params.attack, f.params.peck_audio].contains(&msg.index))
+                .then_some((msg.index, msg.payload))
+            })
+            .collect()
+    })
 }

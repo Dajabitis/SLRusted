@@ -213,6 +213,7 @@ namespace Interactables.Interobjects.DoorUtils
     {
         /// <summary>Only what plugins tell each other: the server does not raise it.</summary>
         public static event Action<DoorVariant, DoorAction, ReferenceHub?>? OnDoorAction;
+        internal static void Forget() => OnDoorAction = null;
         public static void TriggerAction(DoorVariant variant, DoorAction action, ReferenceHub? user) => OnDoorAction?.Invoke(variant, action, user);
     }
 }

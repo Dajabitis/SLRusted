@@ -1,5 +1,90 @@
 # Changelog
 
+## License · unpublished, 2027-01-01
+
+- The server is under the GPL-3.0, with an exception that leaves plugins any license. The SLForge SDK, the plugin templates and the LabAPI bridge are under the MIT license.
+- The package holds these licenses and says which commit it was built from.
+
+## Players out of sight · unpublished, 2026-12-31
+
+- A player is only told the positions of others within 36 m, or 100 m on the surface, as in the game. Everyone was sent everyone, so a wallhack showed the whole facility. This also keeps the levels apart: nobody in Light Containment is told of Heavy Containment, the Entrance Zone or the surface.
+- Whoever wears SCP-268 is not sent to others, except to those with an active SCP-1344.
+- SCPs keep their own rules: teammates with an outline are seen at any distance, an enraged SCP-096 only gets its targets, however far, and is seen as far as it is heard. Spectators, Overwatch and SCP-079 get everyone, as before.
+
+## Reinstall on a panel keeps the game data · unpublished, 2026-12-31
+
+- **Reinstall** no longer downloads the game and makes `data` again when it is there, also when you uploaded it yourself. It did so after almost every update. It is made anew only when a file is missing or the package is for another build of the game.
+- When a package can read more from the game, `install.log` says so. Delete the `data` folder before the Reinstall to get that.
+
+## Log lines of LabAPI plugins · unpublished, 2026-12-31
+
+- A line of a LabAPI plugin starts with `[LabAPI] [BetterCoin]`, and the plugin's name is there once, also when the plugin writes it itself.
+
+## Physics, SCP-1509 and flamingos from the original's beta · unpublished, 2026-12-31
+
+- Walking on steep slopes and against steep faces, the ground of the surface, and how items bounce and spin are closer to the game.
+- An item thrown at a window damages the window it hits, not another one of the same room.
+- SCP-1509 reaches as far as in the game, deals 20 damage to everyone hit besides its target, and breaks glass. Its owner no longer hears a hit twice; `SLRUSTED_SCP1509_OWNER_AUDIO_QA=0` brings the second sound back.
+- A flamingo pecks whoever is closest to the middle of its view, not the nearest one, and can peck everyone who is an enemy. Pecking the air plays its animation.
+- The two checkpoints between Heavy Containment and the Entrance Zone are called `CHECKPOINT_EZ_HCZ_A` and `CHECKPOINT_EZ_HCZ_B` again. Both could get the same name.
+- The Micro-HID taken from its pedestal sounds as in the game when it is first drawn.
+- Decorations of corridors that the game leaves out where a room is in the way no longer block players there. This needs `colliders.json` made again with the new extractor; the old one works as before.
+- Players are told that the server shuts down with the message the game has for it, and have a moment to get it. Before, it was the one of a round restart.
+- On Windows, closing the console window stops the server properly, as far as Windows leaves time for it.
+
+## More fixes taken from the original's beta · unpublished, 2026-12-31
+
+- The shotgun can be used after its draw and after a cancelled reload at the moment its animation allows it.
+- The shotgun no longer shows its owner empty rounds after quick shots. The game itself does that differently.
+- Players are stopped by thin obstacles at the height of their chest, such as rails. They could walk through them.
+- An item that is pushed or moved does not fall asleep again at once.
+- Touching slanted boxes and shots along the edge of a box are worked out exactly.
+- A dummy in a turning elevator turns with it.
+- Doors keep their open state when the collision world is replaced.
+- The height of the eyes comes from the game data. Data made before this keeps the old formula.
+
+## Models and slanted schematics in the map editor · unpublished, 2026-12-31
+
+- `mp objimport` makes one primitive of almost every triangle instead of two. A fox of 782 triangles takes 868 objects, not 1510. Import a model again with `overwrite` to get this.
+- Schematics whose parts are slanted by a stretched parent look as they were made, and collide in that shape. They were straightened before, which left gaps.
+- `enable_file_system_watcher` is on in new configs and follows schematics too: one that is changed or imported again is placed again where it stands. An existing `config.yml` keeps its value.
+- `mp objimport <file> <scale> overwrite` changes the models that already stand. They kept their old size until they were moved.
+- `mp scale 0.2` scales every side.
+- A changed `-Animators.json` is noticed without touching the schematic itself.
+- What is attached to a scaled object is as far from it as in the game. The scale was left out of the distance.
+
+## rspark: what the server is busy with · unpublished, 2026-12-31
+
+- `rspark tps`, `rspark health` and `rspark plugins` show TPS, how long a tick takes and what each plugin takes of it, LabAPI plugins one by one. `profiler` is another name for `rspark`. See [docs/RSPARK.md](docs/RSPARK.md).
+- `rspark profiler start` and `stop` make a report: an HTML file with a chart, the plugins of LabAPI and SLForge with their methods, and the slowest ticks.
+- The Remote Admin asks for the permission `ra.rspark`. `[rspark] enabled = false` in `slrusted.toml` turns it off.
+
+## Newest fixes taken from the original's beta · unpublished, 2026-12-31
+
+- A keycard thrown at the reader of a door opens it when the card may do that. The reader has to be part of the game data, see below.
+- An item that hits a window hard enough damages it.
+- The shotgun ejects its empty shells, and its reload stops at the right moment when the ammo runs out. The empty shells need new game data too.
+- The revolver counts as reloading while its hammer is let down first, and a speedloader follows the animation of the game.
+- Items lying on each other come to rest together.
+- New commands of Remote Admin: `outline`, `tptree`, `grapple`, `micromovementeffect` and `stripdown`. New in the server console: `ip`, `networkstatus`, `accuracystats` and `pauseculling`.
+- `version` in Remote Admin is a command of its own, as in the game.
+- Data made from the game before this keeps working, but without thrown keycards and empty shells.
+- On an online server, commands of a player who has not logged in yet are ignored, except for the few the game needs to join.
+- Broken or oversized network packets are dropped as a whole, and a closing connection takes no more data.
+- Joining: the limit for one address is checked before the token, a challenge belongs to the account it was made for, and players behind a trusted proxy no longer share one limit.
+- Banning someone again replaces the old ban also when the ID was written differently.
+- Northwood staff get full permissions only when their token names none and `enable_northwood_access` is on. The game needs just one of the two.
+- Remote Admin cannot write a line break into a config file, which could have added lines of its own.
+- The log says so when players could not be disconnected while the server stops.
+- `role_trace` keeps the last 4096 changes and says how many older ones are gone. It grew without an end before.
+- With the optional adaptive physics rate, a long tick no longer makes one step more than its limit.
+- The monitor keeps the history of the profiler rows it shows, and publishing telemetry holds its lock shorter.
+
+## Reloading LabAPI plugins frees their memory · unpublished, 2026-12-31
+
+- `slforge reload slforge.labapi` no longer leaves the old bridge and plugins in memory. With nine plugins the server grew by 268 MB in 20 reloads, and now by 35 MB, most of it in the first ones.
+- What a plugin leaves behind is dropped when it is unloaded: coroutines, permission providers, and handlers of door, settings and network error events.
+
 ## Releases on GitHub and an egg that updates itself · unpublished, 2026-12-31
 
 - GitHub builds the package for game panels: `nightly` after every commit on `dev`, and versions with a number at the press of a button. Both also have the server program for Windows, without the part for plugins.
@@ -458,7 +543,7 @@ Taken from `integration/sem-alpha6-midday-candidate-20261226`, without its build
 ## Alpha 5 · Windows x64 release candidate 36a42348 · 14 December 2026
 
 - Recorded all five corrected regressions in the strict workspace log. The paired capture matched 582/582 map objects with 713 identical components; 45 known component differences remain excluded.
-- Cargo reported 2,402 ok, 0 failed and 9 ignored. Fourteen `ok` results returned early. The [release candidate guide](docs/RELEASE-CANDIDATE.md) identifies each skip, the missing fixture or scenario, the tested executable and its SHA-256.
+- Cargo reported 2,402 ok, 0 failed and 9 ignored. Fourteen `ok` results returned early. The [release candidate guide](docs/archive/pb1/RELEASE-CANDIDATE.md) identifies each skip, the missing fixture or scenario, the tested executable and its SHA-256.
 - Both offline SLForge modes started and exited cleanly. Multiplayer passed 92/92 steps three times on seed 424242 (276/276 total). This is a local candidate; original-client acceptance is still pending.
 
 ## Alpha 5 · Dedicated 15.0 Public Beta 1 reference update
@@ -481,7 +566,7 @@ Taken from `integration/sem-alpha6-midday-candidate-20261226`, without its build
 
 - Keep ABI 22 and public signatures; avoid unused damage snapshots on an empty native bus and redundant stack materialization in optimized handlers.
 - Share immutable identity fields and use borrowed lookup in the warmed timing sink. Keep generation, owner, validation, cancellation and rollback checks.
-- Add [comparative fanout measurements and caveats](docs/SLFORGE-DAMAGE-MEASUREMENTS.md) and a [proposal for generated service wrappers](docs/SLFORGE-NATIVE-WRAPPER-PLAN.md). No runtime migration.
+- Add [comparative fanout measurements and caveats](docs/archive/slforge/SLFORGE-DAMAGE-MEASUREMENTS.md) and a [proposal for generated service wrappers](docs/archive/slforge/SLFORGE-NATIVE-WRAPPER-PLAN.md). No runtime migration.
 
 ## SLForge public SDK · unpublished, 2026-12-14
 

@@ -42,7 +42,7 @@ unless an action loads them.
 
 | Option | Default | Effect |
 |---|---|---|
-| `enable_file_system_watcher` | `false` | Reloads a loaded map when its file changes (looked at once a second), unless it has unsaved changes |
+| `enable_file_system_watcher` | `true` | Shows changed files by themselves (looked at once a second): a loaded map is loaded again, unless it has unsaved changes, and a placed schematic is placed again. `mp list`, `mp load` and `mp create` always read the files as they are |
 | `auto_select` | `true` | Created and pasted objects are selected |
 | `use_always_global_coordinates` | `false` | New objects use world coordinates instead of a room's |
 | `backward_compatibility` | `false` | Saving a map turns the doors, lockers, workstations, cameras, targets, capybaras and Tesla gates of new schematics into objects of the map |
@@ -70,7 +70,7 @@ Requires the [permission](#permissions) of the command.
 | `mp toolgun` | Gives or takes the Tool Gun |
 | `mp create <object or schematic> [x y z]` | Creates it where you look, or at a position |
 | `mp select [id]` | Selects the object you look at, or by ID; looking at nothing unselects |
-| `mp position` / `rotation` / `scale` `[set\|add] [x y z]` | Shows, sets or adds to the selected object's transform |
+| `mp position` / `rotation` / `scale` `[set\|add] [x y z]` | Shows, sets or adds to the selected object's transform; `scale` also takes one number for every side |
 | `mp position bring` / `grab` | Brings it to you / makes it follow your aim until repeated |
 | `mp modify [property] [value]` | Lists properties, or changes one; part of its name is enough. `map` moves the object to another map, `id` renames it, lists take `add`/`remove` |
 | `mp undo` / `redo` | Your last 50 changes |
@@ -80,7 +80,7 @@ Requires the [permission](#permissions) of the command.
 | `mp indicators` | Shows or hides lights, spawnpoints and other invisible objects |
 | `mp diff [map]` | What a save would change |
 | `mp merge <output> <map> <map>...` | Merges map files |
-| `mp objimport <file> [scale] [solid] [noflip] [overwrite]` | Turns an `.obj` mesh into a schematic of quads and triangles |
+| `mp objimport <file> [scale] [solid] [noflip] [overwrite]` | Turns an `.obj` mesh into a schematic of quads and triangles. With `overwrite`, those already placed change at once |
 | `mp delete [id]` | Deletes the object you look at, or by ID |
 | `mp save <map>` | Merges created objects into a map file and reloads it |
 
@@ -189,8 +189,10 @@ schematic does not start its animations over.
 
 Export a mesh from Blender as Wavefront `.obj` (Y up), put the `.obj` and its `.mtl` in the
 `Schematics` folder and run `mp objimport <file>`. It writes a schematic with the file's name (`-`
-becomes `_`). Rectangles become one `Quad`, right-angled and isosceles triangles one primitive, and
-other triangles two; the limit is 20,000 primitives. Concave faces are supported, faces with holes
+becomes `_`). Rectangles become one `Quad` and triangles one primitive each. The game has no shape for
+a triangle that is neither right-angled nor isosceles, so those are put under invisible parents that
+shear them; about 30 triangles share one. With `solid` they take two primitives instead. The limit is
+20,000 objects, parents included. Concave faces are supported, faces with holes
 are not. With `solid` every shape is 5 cm thick, inwards, and rectangles are cubes. Opaque shapes overlap by a twentieth of a millimetre to
 hide seams; transparent ones only meet, so faint lines can remain. Names may
 contain spaces; `mp objimport house 2` means `house 2.obj` when that exists, otherwise `house.obj`
@@ -233,8 +235,9 @@ Using the gun and its keys requires `ra.map-editor.toolgun`, whoever picked it u
   makes plain ones and turns the newer types into `Ez`. A moved door keeps its state.
 - A locker without `loot` or `chambers` in the file keeps the game's; ProjectMER makes it empty. The
   collision of its doors follows a straight path between closed and open.
-- Toys have no parent: each gets its world pose. A rotated block under a non-uniformly scaled
-  parent is placed correctly but not sheared.
+- Toys have no parent and get their world pose. Only primitives that are sheared, by being rotated
+  under a non-uniformly scaled parent, are spawned under it. Other sheared toys are as close as a
+  rotation and scale get.
 - Teleports react to a player's body approximated by a rounded upright line, checked every tick.
 - The HUD names the keys by action: the server does not know what they are bound to.
 - Item spawnpoints ignore weight, scale, gravity, ammo, attachments, durability, uses, delay and

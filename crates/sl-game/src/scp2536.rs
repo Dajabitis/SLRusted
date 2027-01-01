@@ -722,6 +722,22 @@ impl Tree {
         out
     }
 
+    pub(crate) fn admin_move(&mut self, position: Vec3, now: f64) -> [Action; 2] {
+        self.hidden = false;
+        self.open.fill(true);
+        if !matches!(self.phase, Phase::Visible(_)) {
+            self.phase = Phase::Visible(now + APPEARANCE_LIFETIME);
+        }
+        [
+            Action::MoveTree {
+                position,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                seed: 0,
+            },
+            Action::PrepareGifts,
+        ]
+    }
+
     /// `TeleportingLogicCoroutine` for this frame.
     #[allow(clippy::too_many_arguments)]
     pub fn update(
@@ -1009,6 +1025,27 @@ mod tests {
             rotation: [0.0, 0.0, 0.0, 1.0],
             room: 0,
         }]
+    }
+
+    #[test]
+    fn admin_move_shows_tree_and_prepares_gifts() {
+        let mut tree = Tree {
+            net_id: 1,
+            controller_component: 0,
+            gift_component: 1,
+            hidden: true,
+            served: HashSet::new(),
+            manifestations: 1,
+            phase: Phase::Waiting(60.0),
+            open: vec![false; 3],
+        };
+        let actions = tree.admin_move([1.0, 2.0, 3.0], 10.0);
+        assert!(
+            matches!(actions, [Action::MoveTree { position, seed: 0, .. }, Action::PrepareGifts] if position == [1.0, 2.0, 3.0])
+        );
+        assert!(!tree.hidden);
+        assert!(tree.box_states().iter().all(|&open| open));
+        assert_eq!(tree.phase, Phase::Visible(10.0 + APPEARANCE_LIFETIME));
     }
 
     #[test]

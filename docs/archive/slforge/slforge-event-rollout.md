@@ -2,12 +2,12 @@
 
 This plan describes work before the Greenfield backend can replace the default
 Named backend. It does not record a new functional run or timing result.
-The current candidate uses the [typed-only alpha contract](SLFORGE-CURRENT.md).
+The current candidate uses the [typed-only alpha contract](../../SLFORGE-CURRENT.md).
 The pinned Embedded candidate `17fb1ea4` and previous releases are not changed.
 
 ## Event matrix
 
-See the [current route matrix](slforge-event-current.csv), independently audited
+See the [current route matrix](../../slforge-event-current.csv), independently audited
 at `fdcc8f7b` (tested production-equivalent source `d7546cf5`). It has 82
 public route identities, including 77 stable numeric IDs. Greenfield implements
 64: 35 have scoped typed-only runtime proof on both Windows and Linux, 28 have
@@ -21,7 +21,7 @@ and terminated cleanly on each operating system. Five more routes (#34, #37,
 libtest is exact `83f67d94`; Windows used equivalent production sources
 `e32ef5bb` and `83f67d94`, with two test fixtures corrected. This does not
 qualify the original game client. The
-[pre-migration lookup](slforge-event-migration.csv) is a historical `f93adcc4`
+[pre-migration lookup](../../slforge-event-migration.csv) is a historical `f93adcc4`
 source map, not current evidence. Stable IDs are never reassigned.
 
 ### Voice observation evidence custody (IDs 60, 61, 70)

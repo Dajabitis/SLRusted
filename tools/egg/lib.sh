@@ -44,8 +44,32 @@ download() {
     return 1
 }
 
-# data_version <folder of a package>: the data depends only on these files, which also name the
-# supported build of the game.
+# The note in the data folder of what made it: the build of the game, and data_version.
+stamp=data/world/.made-from
+
+# These take the folder of a package.
+
+# What the data is read with.
 data_version() {
     (cd "$1" && cat extract/*.py extract/requirements.txt extract/schema-extract | sha256sum)
+}
+
+# The build of the game it supports.
+package_build() { sed -n 's/^BUILD = //p' "$1/extract/make_data.py"; }
+
+# Every file that its make_data.py makes is there.
+data_complete() {
+    local name
+    [ -s data/schema/schema.json ] || return 1
+    for name in $(sed -n '/^WORLD = (/,/)/p' "$1/extract/make_data.py" | grep -o '"[a-z_]*"' | tr -d '"'); do
+        [ -s "data/world/$name.json" ] || { echo "data/world/$name.json is missing"; return 1; }
+    done
+}
+
+# Data of the supported build stays, also when it was uploaded or an older package made it. Without a
+# note of its build, that is the one all packages supported before it was noted.
+data_fits() {
+    local noted
+    noted=$(sed -n 's/^build //p' "$stamp" 2>/dev/null) || true
+    data_complete "$1" && [ "${noted:-27538155}" = "$(package_build "$1")" ]
 }

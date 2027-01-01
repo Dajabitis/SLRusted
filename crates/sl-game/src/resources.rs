@@ -533,6 +533,8 @@ impl NetworkIds {
 /// ticks, never shared with workers, and can be handed out as one borrow.
 pub struct RuntimeScratch {
     pub(crate) position_targets: Vec<(ConnectionId, i32, FpcState)>,
+    /// A row for every receiver: which of `position_targets` it is not told about.
+    pub(crate) hidden_targets: Vec<bool>,
     pub(crate) position_packet: PositionPacket,
     pub(crate) position_batches: Vec<PositionPacket>,
     pub(crate) firearm_context_scratch: HashMap<ConnectionId, crate::firearms::OwnerContext>,
@@ -549,6 +551,7 @@ impl Default for RuntimeScratch {
     fn default() -> Self {
         Self {
             position_targets: Vec::new(),
+            hidden_targets: Vec::new(),
             position_packet: PositionPacket::new(),
             position_batches: Vec::new(),
             firearm_context_scratch: HashMap::new(),

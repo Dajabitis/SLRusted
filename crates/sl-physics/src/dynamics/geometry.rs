@@ -287,11 +287,23 @@ impl Shapes {
         let [x, y, z] = terrain.scale;
         let intervals = (res - 1) as f32;
         let scale = r::Vector::new(x * intervals, y, z * intervals);
-        let shape = r::SharedShape::heightfield_with_flags(
+        use rapier3d::parry::shape::{HeightField, HeightFieldCellStatus, HeightFieldFlags};
+        let mut field = HeightField::with_flags(
             rapier3d::parry::utils::Array2::new(res, res, heights),
             scale,
-            rapier3d::parry::shape::HeightFieldFlags::FIX_INTERNAL_EDGES,
+            HeightFieldFlags::FIX_INTERNAL_EDGES,
         );
+        // A Unity TerrainCollider splits each grid cell along its local (0,0) -> (1,1)
+        // diagonal. The default Parry subdivision is the opposite diagonal; on a
+        // non-coplanar cell it changes the physical support height. Parry already stores
+        // one status byte per cell, so selecting its native alternate subdivision keeps
+        // the complete compact heightfield without allocating a dense triangle mesh.
+        for z in 0..res - 1 {
+            for x in 0..res - 1 {
+                field.set_cell_status(z, x, HeightFieldCellStatus::ZIGZAG_SUBDIVISION);
+            }
+        }
+        let shape = r::SharedShape::new(field);
         let center = r::Vector::new(scale.x * 0.5, 0.0, scale.z * 0.5);
         self.terrains.insert(index, (shape, center));
         Ok(())
@@ -438,6 +450,42 @@ mod tests {
     fn yaw(degrees: f32) -> [f32; 4] {
         let h = degrees.to_radians() / 2.0;
         [0.0, h.sin(), 0.0, h.cos()]
+    }
+
+    #[test]
+    fn terrain_heightfield_uses_unity_diagonal() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use rapier3d::parry::query::Ray;
+        // A single non-coplanar cell, measured Unity diagonal orientation:
+        // a and d are high, b and c low. The alternate diagonal keeps the
+        // middle high instead of collapsing it onto the low edge.
+        let samples = [8000_i16, 4000, 4000, 8000];
+        let raw: Vec<u8> = samples.into_iter().flat_map(i16::to_le_bytes).collect();
+        let data = TerrainData {
+            resolution: 2,
+            scale: [1.0, 4.0, 1.0],
+            heights: STANDARD.encode(raw),
+        };
+        let mut shapes = Shapes::default();
+        shapes.insert_terrain(7, &data).unwrap();
+        let (shape, center) = shapes.terrains.get(&7).unwrap();
+        assert_eq!(*center, r::Vector::new(0.5, 0.0, 0.5));
+        for (x, z, expected_raw) in [
+            (0.0, 0.0, 8000.0),
+            (0.25, -0.25, 6000.0),
+            (-0.25, 0.25, 6000.0),
+        ] {
+            let from = 3.0;
+            let ray = Ray::new(r::Vector::new(x, from, z), r::Vector::new(0.0, -1.0, 0.0));
+            let hit = shape
+                .cast_local_ray_and_get_normal(&ray, 5.0, false)
+                .unwrap();
+            let support_height = from - hit.time_of_impact;
+            assert!(
+                (support_height - expected_raw * 4.0 / TERRAIN_MAX_HEIGHT).abs() < 1e-5,
+                "cell ({x}, {z}) support height {support_height}"
+            );
+        }
     }
 
     #[test]

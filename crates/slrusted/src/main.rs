@@ -11,6 +11,7 @@ use std::collections::hash_map::Entry;
 use std::error::Error;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -46,6 +47,7 @@ use sl_game::session::{NickCommand, Session};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use sl_game::waypoints::Waypoints;
 use sl_mapgen::{MapGenData, MapGenerator};
+use sl_metrics::rspark::{Health, Piece, Rspark};
 use sl_metrics::{Metrics, Probe};
 #[cfg(not(feature = "network-thread-experiment"))]
 use sl_net::driver::NetDriver;
@@ -63,10 +65,13 @@ mod central_listing;
 mod log_style;
 mod monitor_telemetry;
 mod reports;
+mod rspark;
 mod slforge;
 mod startup_profile_arg;
 mod tick_runtime;
 mod tps;
+#[cfg(windows)]
+mod windows_shutdown_signal;
 
 const SEED_MESSAGE: &str = "MapGeneration.SeedSynchronizer+SeedMessage";
 const SERVER_SCENE_MESSAGE: &str =
@@ -75,13 +80,18 @@ const SERVER_SCENE_MESSAGE: &str =
 /// (`GenerateLevel(false)`), so a custom world is built only from scene objects and toys.
 const GENERATION_DISABLED_SEED: i32 = -1;
 const ROUND_RESTART_MESSAGE: &str = "RoundRestarting.RoundRestartMessage";
+/// Stock PB2 `ServerShutdown.Shutdown` sends the empty notice to ready clients
+/// on the reliable-unordered channel, not a regular round restart.
+const SERVER_SHUTDOWN_MESSAGE: &str = "ServerShutdown+ServerShutdownMessage";
+const SERVER_SHUTDOWN_CHANNEL: u8 = 4;
 /// `RoundRestartType.RegularRestart`: only the type byte follows.
 const REGULAR_RESTART: u8 = 0;
 /// `RoundRestartType.ServerRebootRestart`: a delay byte follows.
 const SERVER_REBOOT_RESTART: u8 = 1;
 /// `RoundRestartType.RedirectRestart`: a u16 port and a delay byte follow.
 const REDIRECT_RESTART: u8 = 2;
-/// `Shutdown.InternalShutdown`: the game quits after six waits of 100 ms.
+/// `Shutdown.InternalShutdown`: the game waits at least six times for 100 ms.
+/// Keep a bounded delivery window for the shutdown notification as well.
 const QUIT_DELAY: Duration = Duration::from_millis(600);
 
 /// `unity_version` of the extractor's `world_manifest.json`, when the file is present.
@@ -95,14 +105,18 @@ fn data_unity_version(manifest: &Path) -> Option<String> {
 /// then send every client a Disconnect packet, so a stopping server does not leave players
 /// waiting for the transport timeout.
 fn disconnect_players(driver: &mut NetDriver) {
-    let _ = driver.flush();
+    if let Err(error) = driver.flush() {
+        log(format!("network shutdown: queued-message flush failed ({:?})", error.kind()));
+    }
     driver.mirror.disconnect_all();
-    let _ = driver.flush();
+    if let Err(error) = driver.flush() {
+        log(format!("network shutdown: final disconnect flush failed ({:?})", error.kind()));
+    }
 }
 
-/// Players told to come back leave by themselves (`ClientRoundRestartOperation.InitOperation`).
-/// A disconnect that overtakes that would end their reconnecting, so only those still here
-/// after [`QUIT_DELAY`] are disconnected.
+/// Give the client time to process its shutdown or reconnect notice before transport closure.
+/// A disconnect that overtakes a reconnect message would end reconnecting, so only those
+/// still here after [`QUIT_DELAY`] are disconnected.
 fn let_players_leave(driver: &mut NetDriver) {
     struct Leaving;
     impl NetHandler for Leaving {
@@ -112,7 +126,12 @@ fn let_players_leave(driver: &mut NetDriver) {
     }
     let deadline = Instant::now() + QUIT_DELAY;
     while driver.mirror.connections().next().is_some() && Instant::now() < deadline {
-        if driver.flush().is_err() || driver.poll_receive(&mut Leaving).is_err() {
+        if let Err(error) = driver.flush() {
+            log(format!("network shutdown: reconnect wait flush failed ({:?})", error.kind()));
+            break;
+        }
+        if let Err(error) = driver.poll_receive(&mut Leaving) {
+            log(format!("network shutdown: reconnect wait receive failed ({:?})", error.kind()));
             break;
         }
         #[cfg(not(feature = "network-thread-experiment"))]
@@ -146,6 +165,32 @@ fn start_again(program: &Path) -> std::io::Error {
     match command.status() {
         Ok(status) => std::process::exit(status.code().unwrap_or(1)),
         Err(error) => error,
+    }
+}
+
+/// `ServerShutdown.Shutdown`: notify only ready clients and send no payload.
+fn queue_server_shutdown_notice(server: &mut MirrorServer, now: f64) {
+    let mut connections = Vec::new();
+    server.ready_connections(&mut connections);
+    let msg = pack(message_id(SERVER_SHUTDOWN_MESSAGE), &[]);
+    for conn in connections {
+        server.send_packed(conn, &msg, SERVER_SHUTDOWN_CHANNEL, now);
+    }
+}
+
+fn finish_server_shutdown(driver: &mut NetDriver) {
+    #[cfg(not(feature = "network-thread-experiment"))]
+    let_players_leave(driver);
+    #[cfg(feature = "network-thread-experiment")]
+    match driver.shutdown(Duration::from_secs(2)) {
+        Ok(report) => log(format!(
+            "network shutdown: {} reliable bytes outstanding, {} discarded bytes, {} rejected reliable commands, deadline expired: {}",
+            report.outstanding_reliable_bytes,
+            report.discarded_reliable_bytes,
+            report.rejected_reliable_commands,
+            report.deadline_expired
+        )),
+        Err(error) => log(format!("network shutdown failed: {error}")),
     }
 }
 
@@ -1769,6 +1814,22 @@ const VERSION: &str = concat!(
     ")"
 );
 
+type CentralIpReply = Result<std::net::IpAddr, sl_auth::central::CentralError>;
+
+fn poll_central_ip_lookup(
+    pending: &mut Option<mpsc::Receiver<CentralIpReply>>,
+) -> Option<CentralIpReply> {
+    let result = match pending.as_ref()?.try_recv() {
+        Ok(result) => result,
+        Err(mpsc::TryRecvError::Empty) => return None,
+        Err(mpsc::TryRecvError::Disconnected) => Err(sl_auth::central::CentralError::Http(
+            "lookup worker stopped".to_owned(),
+        )),
+    };
+    *pending = None;
+    Some(result)
+}
+
 fn main() {
     if std::env::args_os()
         .nth(1)
@@ -2612,6 +2673,12 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         log::set_max_level(log::LevelFilter::Debug);
     }
     let _ = CONSOLE_FEED.set(Mutex::new(Vec::new()));
+    #[cfg(windows)]
+    if let Err(error) = windows_shutdown_signal::install() {
+        // A non-console launcher may not support console events. The ordinary
+        // quit command still works, so do not abort an otherwise valid startup.
+        log(format!("Windows console shutdown handler unavailable: {error}"));
+    }
     if let Some(logger) = LOGGER.get() {
         logger.add_output(Box::new(|text, _| {
             if let Some(feed) = CONSOLE_FEED.get() {
@@ -3091,9 +3158,16 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         query_port_shift: game_settings.settings.query.port_shift,
         translations: load_translations(),
         declared_permissions: Some(slforge::gameplay::permissions::declared),
+        rspark: config.rspark.enabled.then(|| {
+            Rc::new(RefCell::new(Rspark::new(
+                Instant::now(),
+                config.network.tickrate,
+            )))
+        }),
         ..Default::default()
     };
     let mut requests = Requests::default();
+    let mut central_ip_lookup = None;
     let mut restart_by_admin = false;
     let mut deferred_commands: Vec<String> = Vec::new();
     let mut deferred_query_commands: Vec<sl_console::QueryCommand> = Vec::new();
@@ -3238,8 +3312,21 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
     // gameplay start-to-start jitter measure, recorded where gameplay blocks actually
     // run (the 1 ms poll cadence between them is not tick jitter).
     let mut previous_gameplay_start: Option<Instant> = None;
+    let rspark = server_info.rspark.clone();
+    let mut rspark_cpu = monitor_telemetry::CpuMeter::default();
     loop {
         let frame_start = Instant::now();
+        let mut rspark_ticked = false;
+        let mut rspark_pass = rspark
+            .as_ref()
+            .map(|_| rspark::Pass::begin(frame_start, rspark::plugins_ns(slforge.as_ref())));
+        macro_rules! rspark_mark {
+            ($piece:expr) => {
+                if let Some(pass) = &mut rspark_pass {
+                    pass.mark($piece, Instant::now(), rspark::plugins_ns(slforge.as_ref()));
+                }
+            };
+        }
         server_info.tps = measured_tps.rate(frame_start);
         #[cfg(feature = "profiling")]
         let _profile_frame = sl_profiling::begin(frame_scope);
@@ -3661,6 +3748,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
             );
         }
 
+        rspark_mark!(Piece::Other);
         let phase_start = Instant::now();
         #[cfg(feature = "profiling")]
         let _profile_net_poll = sl_profiling::begin(sl_profiling::scopes::NET_POLL);
@@ -3687,6 +3775,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
             driver.poll_receive(&mut frame)?;
         }
         metrics.record(Probe::NetPoll, phase_start.elapsed());
+        rspark_mark!(Piece::Receiving);
         #[cfg(feature = "profiling")]
         drop(_profile_net_poll);
         let now = driver.now();
@@ -4274,6 +4363,13 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                         }
                     }
                 }
+                // Mirror readiness permits bootstrap traffic. Gameplay and Remote Admin
+                // commands on an online server require a fully authenticated identity.
+                ServerEvent::Command { conn, ref call }
+                    if config.network.online
+                        && auth.user_id(conn).is_none()
+                        && ![set_nick_hash, tag_preferences_hash, aspect_ratio_hash]
+                            .contains(&call.function_hash) => {}
                 ServerEvent::Command { conn, call }
                     if call.function_hash == doors.command_hash()
                         && call.payload.len() >= 4
@@ -4780,6 +4876,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         }
 
         metrics.record(Probe::Events, phase_start.elapsed());
+        rspark_mark!(Piece::Messages);
         #[cfg(feature = "profiling")]
         drop(_profile_events);
         let phase_start = Instant::now();
@@ -4795,6 +4892,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                 .filter(|runtime| runtime.allow_publish(&runtime_owner)),
         })?;
         metrics.record(Probe::NetSend, phase_start.elapsed());
+        rspark_mark!(Piece::Sending);
         #[cfg(feature = "profiling")]
         drop(_profile_net_send);
         if metrics.enabled() {
@@ -4868,6 +4966,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                     session.note_shutdown();
                     return Err(e);
                 }
+                rspark_mark!(Piece::Other);
                 let mut next = match build_round(
                     &config,
                     &schema,
@@ -4889,6 +4988,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                     }
                 };
                 metrics.record(Probe::RoundBuild, build_start.elapsed());
+                rspark_mark!(Piece::NewRound);
                 #[cfg(feature = "profiling")]
                 drop(_profile_round_build);
                 metrics.round_restarts.inc();
@@ -4976,6 +5076,7 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         drop(_profile_auth_fixed);
         let gameplay_due = idle.gameplay_due(Instant::now());
         let physics_was_settled = physics_settled;
+        rspark_mark!(Piece::Other);
         let game_start = Instant::now();
         #[cfg(feature = "profiling")]
         let _profile_game_tick = sl_profiling::begin(sl_profiling::scopes::GAME_TICK);
@@ -5216,6 +5317,12 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                         Some(&players),
                         now,
                     );
+                    session.process_thrown_keycard_contacts(
+                        &mut world,
+                        &mut driver.mirror,
+                        &mut doors,
+                        now,
+                    );
                     // `Scp106MovementModule.GetSlowdownFromCollider`: passing a closed
                     // passable door spawns what waited for it (`ServerSpawnForAllDoor`),
                     // without the door opening (and without releasing HID pedestals,
@@ -5253,6 +5360,8 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
             measured_tps.record(Instant::now());
             let game_tick = game_start.elapsed();
             metrics.record(Probe::GameTick, game_tick);
+            rspark_mark!(Piece::Game);
+            rspark_ticked = true;
             // A gameplay block longer than the tick period missed its deadline (the
             // same definition the telemetry snapshot uses, idle excluded: idle ticks
             // run on the idle cadence, not the normal tickrate); counted here so the
@@ -5362,6 +5471,30 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         {
             query.disconnect_all();
         }
+        if let Some(result) = poll_central_ip_lookup(&mut central_ip_lookup) {
+            match result {
+                Ok(ip) => log(format!("IP: {ip}")),
+                Err(error) => log(format!("Central Server IP lookup failed: {error}")),
+            }
+        }
+        if std::mem::take(&mut requests.central_ip_lookup) {
+            if central_ip_lookup.is_some() {
+                log("A Central Server IP lookup is already running.");
+            } else {
+                let (send, receive) = mpsc::sync_channel(1);
+                match std::thread::Builder::new()
+                    .name("Central IP lookup".to_owned())
+                    .spawn(move || {
+                        let result = sl_auth::authenticator::ListingClient::official()
+                            .external_address();
+                        let _ = send.send(result);
+                    }) {
+                    Ok(_) => central_ip_lookup = Some(receive),
+                    Err(error) => log(format!("Could not start Central Server IP lookup: {error}")),
+                }
+            }
+        }
+
         if let Some(client) = requests.query_disconnect.take()
             && let Some(query) = &query_server
         {
@@ -5393,6 +5526,10 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         {
             requests.shutdown |= shutdown_signal.load(std::sync::atomic::Ordering::Relaxed);
         }
+        #[cfg(windows)]
+        {
+            requests.shutdown |= windows_shutdown_signal::requested();
+        }
         for (name, args) in std::mem::take(&mut requests.central_commands) {
             let sent = match &listing {
                 Some(listing) => listing.request_command(&name, &args),
@@ -5402,32 +5539,14 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
         }
         let restart_server = std::mem::take(&mut requests.restart_server);
         if std::mem::take(&mut requests.shutdown) || restart_server {
-            // ServerShutdown: players are told the server is going down (a full restart
-            // without reconnecting).
+            // Shutdown.Quit: a separate notice, not the message of a round restart.
             send_code(if restart_server {
                 OutputCode::ExitActionRestart
             } else {
                 OutputCode::ExitActionShutdown
             });
-            let payload = vec![REGULAR_RESTART];
-            let msg = pack(message_id(ROUND_RESTART_MESSAGE), &payload);
-            let connections: Vec<_> = driver.mirror.connections().collect();
-            for conn in connections {
-                driver.mirror.send_packed(conn, &msg, RELIABLE, now);
-            }
-            #[cfg(not(feature = "network-thread-experiment"))]
-            disconnect_players(&mut driver);
-            #[cfg(feature = "network-thread-experiment")]
-            match driver.shutdown(Duration::from_secs(2)) {
-                Ok(report) => log(format!(
-                    "network shutdown: {} reliable bytes outstanding, {} discarded bytes, {} rejected reliable commands, deadline expired: {}",
-                    report.outstanding_reliable_bytes,
-                    report.discarded_reliable_bytes,
-                    report.rejected_reliable_commands,
-                    report.deadline_expired
-                )),
-                Err(error) => log(format!("network shutdown failed: {error}")),
-            }
+            queue_server_shutdown_notice(&mut driver.mirror, now);
+            finish_server_shutdown(&mut driver);
             if let Ok(lines) = admin_data.logs.flush() {
                 forward_query_logs(query_server.as_ref(), &lines);
             }
@@ -5511,17 +5630,19 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                     p.push(restart_delay_byte(0.0));
                     p
                 } else {
-                    vec![REGULAR_RESTART]
+                    Vec::new()
                 };
-                let msg = pack(message_id(ROUND_RESTART_MESSAGE), &payload);
-                let connections: Vec<_> = driver.mirror.connections().collect();
-                for conn in connections {
-                    driver.mirror.send_packed(conn, &msg, RELIABLE, now);
-                }
                 if restart || port != 0 {
+                    // Restart and redirection deliberately suppress the shutdown notice.
+                    let msg = pack(message_id(ROUND_RESTART_MESSAGE), &payload);
+                    let connections: Vec<_> = driver.mirror.connections().collect();
+                    for conn in connections {
+                        driver.mirror.send_packed(conn, &msg, RELIABLE, now);
+                    }
                     let_players_leave(&mut driver);
                 } else {
-                    disconnect_players(&mut driver);
+                    queue_server_shutdown_notice(&mut driver.mirror, now);
+                    finish_server_shutdown(&mut driver);
                 }
                 if let Ok(lines) = admin_data.logs.flush() {
                     forward_query_logs(query_server.as_ref(), &lines);
@@ -5623,6 +5744,32 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
                     dynamics.step_counts(),
                     dynamics.physics_costs()
                 ));
+            }
+        }
+        rspark_mark!(Piece::Other);
+        if let (Some(rspark), Some(pass)) = (&rspark, &rspark_pass) {
+            let mut rspark = rspark.borrow_mut();
+            let now = Instant::now();
+            rspark.pass(pass.pieces());
+            if server_info.idle {
+                rspark.idle_pass(now, rspark::costs(slforge.as_ref()), rspark_ticked);
+            } else if rspark_ticked {
+                rspark.tick(now, rspark::costs(slforge.as_ref()));
+            }
+            if rspark.is_second_over(now) {
+                rspark.set_tickrate(server_info.tickrate);
+                rspark.second(
+                    now,
+                    Health {
+                        cpu_percent: rspark_cpu.percent(now),
+                        memory_bytes: process_resident_bytes(),
+                        players: join_order.len(),
+                        objects: world.objects().count(),
+                    },
+                );
+            }
+            if let Some(report) = rspark.take_report() {
+                rspark::write(report, &config.admin.app_folder);
             }
         }
         std::thread::sleep(if idle.active() {
@@ -6013,6 +6160,36 @@ mod data_build_tests {
         assert_eq!(data_unity_version(&dir.join("absent.json")), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+#[test]
+fn pb2_graceful_shutdown_notifies_ready_clients_without_round_restart() {
+    let mut server = MirrorServer::new(ServerConfig::default());
+    for conn in [1, 2, 3] {
+        server.on_connected(conn, 0.0);
+    }
+    server.set_ready(1);
+    server.set_ready(3);
+    queue_server_shutdown_notice(&mut server, 1.0);
+    server.flush(1.0);
+    let expected = message_id("ServerShutdown+ServerShutdownMessage");
+    let mut recipients = Vec::new();
+    while let Some(tx) = server.poll_transmit() {
+        let (_, messages) = mirror_proto::unbatch(&tx.data).unwrap();
+        for bytes in messages {
+            let (id, payload) = mirror_proto::unpack(bytes).unwrap();
+            assert_ne!(id, message_id(ROUND_RESTART_MESSAGE));
+            if id == expected {
+                assert!(payload.is_empty());
+                assert_eq!(tx.channel, 4);
+                assert_eq!(tx.delivery, sl_net::server::CHANNELS[4]);
+                recipients.push(tx.conn);
+            }
+        }
+    }
+    recipients.sort_unstable();
+    assert_eq!(recipients, [1, 3]);
+    assert_eq!(server.connections().count(), 3); // disconnect follows delivery window
 }
 
 #[test]

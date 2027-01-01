@@ -1,5 +1,5 @@
 //! `Session` integration for `Scp1509Item`: the melee swing hitreg (`MeleeAutoSync.ServerAttack`,
-//! primary target full damage / others half), `ServerProcessKill` spectator resurrection with the
+//! primary target full damage / authored secondary damage), `ServerProcessKill` spectator resurrection with the
 //! respawn criteria, the `Scp1509Resurrected` effect (75 HP / 25 AHP) and `ResurrectStatuses` sync.
 
 use mirror_proto::{NetworkWriter, pack};
@@ -8,12 +8,12 @@ use sl_net::world::HOST_CONNECTION;
 use sl_net::{ConnectionId, MirrorServer, world::World};
 
 use super::{Log, Session};
-use crate::damage::{DamageHandler, Kind, Outcome, write_hitmarker};
+use crate::damage::{DamageHandler, Kind, write_hitmarker};
 use crate::effects::Effect as StatusEffect;
 use crate::geometry::{Vec3, add, dot, length, scale, sub};
 use crate::melee::{
-    HITREG_OFFSET, HITREG_RADIUS, MAX_DOT_PRODUCT, OWNER_BACKTRACK_SECONDS,
-    TARGET_BACKTRACK_SECONDS, camera_forward, select_primary_target,
+    MAX_DOT_PRODUCT, OWNER_BACKTRACK_SECONDS, TARGET_BACKTRACK_SECONDS, camera_forward,
+    select_primary_target,
 };
 use crate::players::Players;
 use crate::roles::{role, team};
@@ -24,8 +24,15 @@ fn scp1509_trace() -> bool {
     *TRACE.get_or_init(|| std::env::var("SLRUSTED_SCP1509_TRACE").as_deref() == Ok("1"))
 }
 
+// PB2 MeleeAutoSync defaults, with no Scp1509Item override.
+// Keep shared Jailbird constants unchanged.
+const SCP1509_HITREG_RADIUS: f32 = 1.1;
+const SCP1509_HITREG_OFFSET: f32 = 0.8;
+
 /// The result of one `Scp1509ServerAttack` hitreg pass.
 struct SwingOutcome {
+    /// Stock MeleeAutoSync.HitPlayer denotes any accepted destructible hit,
+    /// including BreakableGlass; the enum name is historical.
     hit_player: bool,
     hit_wall: bool,
     play_audio: bool,
@@ -147,7 +154,7 @@ impl Session {
     }
 
     /// `MeleeAutoSync.ServerAttack` + `Scp1509Item.ApplyDamage`: the primary target takes full
-    /// `MeleeDamage`, every other detected target half.
+    /// `MeleeDamage`, every other detected destructible its authored secondary damage.
     #[allow(clippy::too_many_arguments)]
     fn scp1509_swing(
         &mut self,
@@ -197,7 +204,7 @@ impl Session {
             Some(p) => camera_forward(p.claimed_rotation),
             None => self.camera(owner, &state).forward(),
         };
-        let center = add(camera, scale(forward, HITREG_OFFSET));
+        let center = add(camera, scale(forward, SCP1509_HITREG_OFFSET));
         let linecast_mask = self.physics.as_ref().map(|p| {
             p.layers()
                 .mask(&["Default", "InvisibleCollider", "Fence", "Door", "Glass"])
@@ -226,7 +233,7 @@ impl Session {
             let half_segment = (height / 2.0 - pradius).max(0.0);
             let dy = (center[1] - target_center[1]).clamp(-half_segment, half_segment);
             let closest = [target_center[0], target_center[1] + dy, target_center[2]];
-            if length(sub(center, closest)) > HITREG_RADIUS + pradius {
+            if length(sub(center, closest)) > SCP1509_HITREG_RADIUS + pradius {
                 continue;
             }
             let delta = sub(target_center, camera);
@@ -244,13 +251,45 @@ impl Session {
             }
             candidates.push((conn, target_center));
         }
+        // PB2 MeleeAutoSync.DetectDestructibles includes the Glass layer,
+        // deduplicates NetworkId and ignores Glass in the dedicated LOS
+        // mask for a breakable target. Collect before damage changes physics.
+        let mut glass = Vec::new();
+        if let Some(p) = &self.physics {
+            let los = p
+                .layers()
+                .mask(&["Default", "InvisibleCollider", "Fence", "Door"]);
+            let overlaps =
+                p.overlap_sphere(center, SCP1509_HITREG_RADIUS, p.layers().mask(&["Glass"]));
+            for overlap in overlaps {
+                let Some(window) = self
+                    .windows
+                    .windows
+                    .get(&overlap.group)
+                    .filter(|window| !window.broken)
+                else {
+                    continue;
+                };
+                let delta = sub(window.position, camera);
+                let dist = length(delta);
+                if dist <= f32::EPSILON
+                    || dot(scale(delta, 1.0 / dist), forward) <= MAX_DOT_PRODUCT
+                    || p.linecast(camera, window.position, los)
+                {
+                    continue;
+                }
+                if !glass.contains(&overlap.group) {
+                    glass.push(overlap.group);
+                }
+            }
+        }
         let primary = select_primary_target(camera, forward, &candidates);
         for (conn, target_center) in candidates {
             let is_primary = Some(conn) == primary;
             let damage = if is_primary {
                 tmpl.melee_damage
             } else {
-                tmpl.melee_damage / 2.0
+                tmpl.secondary_target_damage
             };
             let handler = DamageHandler {
                 attacker: Some(attacker.clone()),
@@ -259,13 +298,19 @@ impl Session {
                     move_direction: sub(target_center, camera),
                 },
             };
-            let (outcome, _applied) =
-                self.deal_damage(conn, handler, Some(owner), players, world, server, now);
+            let (_, _applied, landed) = self.deal_damage_with_acceptance(
+                conn,
+                handler,
+                Some(owner),
+                players,
+                world,
+                server,
+                now,
+            );
             // Stock ApplyDamage checks hitmarker permissions after damage,
             // when the victim's current role (and stolen identity) is known.
             // The final flesh RPC uses the last ApplyDamage audio flag, while
             // each permitted hit gets its own direct marker.
-            let landed = outcome != Outcome::Nothing;
             result.hit_player |= landed;
             result.play_audio = landed
                 && !self.scp3114_prevents_hitmarker(
@@ -273,15 +318,27 @@ impl Session {
                     self.roles.get(&owner).map_or(role::NONE, |r| r.role),
                 );
             if result.play_audio {
-                let mut w = NetworkWriter::new();
-                write_hitmarker(&mut w, 1.0);
-                server.send_packed(
-                    owner,
-                    &pack(self.network.hitmarker_id, w.as_bytes()),
-                    RELIABLE,
-                    now,
-                );
-                result.direct_hitmarkers += 1;
+                self.scp1509_hitmarker(owner, &mut result, server, now);
+            }
+        }
+        // A non-hub destructible is never the primary target. A successful
+        // window hit gets the normal marker and the same stock final Flesh
+        // result; preserve the usual window HP, permissions and collider state.
+        let attacker_is_scp = self.team_of(owner) == i32::from(team::SCPS);
+        for group in glass {
+            let landed = self.windows.apply_damage_by(
+                group,
+                tmpl.secondary_target_damage,
+                attacker_is_scp,
+                Some(owner),
+                &self.schema,
+                world,
+                self.physics.as_mut(),
+            );
+            result.hit_player |= landed;
+            result.play_audio = landed;
+            if landed {
+                self.scp1509_hitmarker(owner, &mut result, server, now);
             }
         }
         // `HitResult.HitWall`: a Default/Glass raycast within the hitreg radius.
@@ -289,11 +346,31 @@ impl Session {
             && let Some(p) = &self.physics
         {
             let mask = p.layers().mask(&["Default", "Glass"]);
-            if p.raycast(camera, forward, HITREG_RADIUS, mask).is_some() {
+            if p.raycast(camera, forward, SCP1509_HITREG_RADIUS, mask)
+                .is_some()
+            {
                 result.hit_wall = true;
             }
         }
         result
+    }
+
+    fn scp1509_hitmarker(
+        &self,
+        owner: ConnectionId,
+        result: &mut SwingOutcome,
+        server: &mut MirrorServer,
+        now: f64,
+    ) {
+        let mut w = NetworkWriter::new();
+        write_hitmarker(&mut w, 1.0);
+        server.send_packed(
+            owner,
+            &pack(self.network.hitmarker_id, w.as_bytes()),
+            RELIABLE,
+            now,
+        );
+        result.direct_hitmarkers += 1;
     }
 
     /// `ServerProcessKill`: resurrect an eligible spectator as the victim's faction role.

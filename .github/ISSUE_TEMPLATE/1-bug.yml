@@ -1,0 +1,71 @@
+name: Bug
+description: Something in the server or the game works wrong, or the server stops.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Something that can be used to attack a server goes to a [private report](https://github.com/Dajabitis/SLRusted/security/advisories/new), not here.
+        A problem with one plugin has [its own form](https://github.com/Dajabitis/SLRusted/issues/new?template=2-plugin.yml).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: What do you see, and what should happen instead? A screenshot or a video helps.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen
+      placeholder: |
+        1. Join as Class-D
+        2. Open the door of 914 with a Janitor keycard
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Server version
+      description: The line at the start of the console, with the letters and digits in brackets.
+      placeholder: slrusted 0.1.0-alpha.5 (ef3e4abb...)
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: Where the server runs
+      options:
+        - Linux
+        - Windows
+        - Game panel (Pterodactyl, Pelican, Calagopus)
+    validations:
+      required: true
+  - type: dropdown
+    id: vanilla
+    attributes:
+      label: Is it the same on a normal SCP:SL server?
+      options:
+        - I don't know
+        - No, it works there
+        - Yes, it is the same there
+    validations:
+      required: true
+  - type: dropdown
+    id: plugins
+    attributes:
+      label: Does it happen without plugins?
+      options:
+        - I have no plugins
+        - Yes, also without them
+        - No, only with them
+        - I have not tried
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Console log
+      description: The lines around the problem, or from the start when the server does not start. Remove IP addresses, user IDs and tokens first.
+      render: text

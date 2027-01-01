@@ -35,6 +35,13 @@ impl Session {
             let Some(inv) = &mut self.inventories else {
                 return logs;
             };
+            let cleared = inv.microhids.clear_removed_speeds();
+            inv.push_effects(
+                HOST_CONNECTION,
+                0,
+                crate::inventory::item::MICRO_HID,
+                cleared,
+            );
             let serials: Vec<u16> = inv.microhids.instances.keys().copied().collect();
             let mut instances = Vec::new();
             for serial in serials {

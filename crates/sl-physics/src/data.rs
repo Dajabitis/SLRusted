@@ -83,6 +83,9 @@ pub struct ColliderData {
     #[serde(default)]
     pub identity_source: Option<String>,
     pub path: String,
+    /// A native keycard reader on this exact collider GameObject, if exported.
+    #[serde(default)]
+    pub keycard_reader: Option<u8>,
     #[serde(default)]
     pub material: Material,
     /// A collider on an attachment exists when at least one bit of each ancestor mask is set.
@@ -112,12 +115,50 @@ pub struct ColliderFile {
     /// `WallableSmallNodeRoomConnector` raycast origins per connector prefab (local space).
     #[serde(default)]
     pub connector_walls: HashMap<String, ConnectorWallData>,
+    /// Authored room ClutterBlockers and exact decorative connector target rows.
+    #[serde(default)]
+    pub clutter_conflicts: ClutterConflictData,
     /// The `PrimitiveToyMeshPair` meshes by `PrimitiveToyType` name, as indices into `meshes`
     /// (`PrimitiveObjectToy.SetPrimitive` assigns them at runtime).
     #[serde(default)]
     pub primitive_meshes: HashMap<String, usize>,
     #[serde(default)]
     pub dynamics: Option<DynamicsData>,
+}
+
+/// Optional exact authored metadata. Legacy data retains all connector colliders.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ClutterConflictData {
+    #[serde(default)]
+    pub room_blockers: HashMap<String, Vec<ClutterBoundsData>>,
+    #[serde(default)]
+    pub connector_targets: HashMap<String, Vec<ClutterTargetData>>,
+}
+
+/// The local centre and signed size vector. Unity rotates the size vector first,
+/// then takes componentwise Abs; do not convert it to an AABB in local space.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ClutterBoundsData {
+    pub source: String,
+    pub center: Vec3,
+    pub size_vector: Vec3,
+}
+
+/// A serialized TargetClutter reference, bound to exact collider rows at export.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ClutterTargetData {
+    #[serde(flatten)]
+    pub bounds: ClutterBoundsData,
+    pub collider_indices: Vec<usize>,
+    pub row_bindings: Vec<ClutterRowBinding>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ClutterRowBinding {
+    pub index: usize,
+    pub path: String,
+    pub matrix: [f32; 12],
+    pub identity_source: Option<String>,
 }
 
 /// `WallableSmallNodeRoomConnector._forwardWallRaycastOrigin` / `_backWallRaycastOrigin`.
@@ -382,9 +423,7 @@ pub fn sphere_overlaps_primitive(
             let Some(inverse) = transform.inverse() else {
                 return false;
             };
-            let local = inverse.point(center);
-            let clamped = local.map(|c| c.clamp(-0.5, 0.5));
-            near(transform.point(clamped))
+            near(crate::closest_on_box(&transform, &inverse, center))
         }
         crate::Shape::Sphere {
             center: c,
@@ -641,6 +680,7 @@ impl<'a> WorldBuilder<'a> {
                 panel_motions,
                 panel_center,
                 path: c.path.clone(),
+                keycard_reader: c.keycard_reader,
             });
         }
         Ok(Some(out))

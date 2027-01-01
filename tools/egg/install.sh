@@ -27,8 +27,8 @@ if [ -d AppData ]; then
     fi
 fi
 
-made_from=$(data_version .)
-stamp=data/world/.made-from
+build=$(package_build .)
+extractors=$(data_version .)
 
 make_data() {
     say "Installing Python"
@@ -54,11 +54,14 @@ make_data() {
 
     say "Making the data folder"
     "$work/venv/bin/python" -I extract/make_data.py "$work/game" "$root/data" "$root/extract/schema-extract"
-    echo "$made_from" >"$stamp"
+    printf 'build %s\n%s\n' "$build" "$extractors" >"$stamp"
 }
 
-if [ -f data/schema/schema.json ] && [ "$(cat "$stamp" 2>/dev/null)" = "$made_from" ]; then
-    say "The data folder is up to date"
+if data_fits .; then
+    say "The data folder is there and stays"
+    if ! grep -qxF "$extractors" "$stamp" 2>/dev/null; then
+        echo "This package may read more from the game. To get that, delete the data folder and press Reinstall."
+    fi
 else
     make_data
 fi

@@ -55,6 +55,13 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
         Server.Port = port;
         PathManager.Use(Path.Combine(root.FullName, "LabAPI"));
 
+        Dictionary<string, string> reported = [];
+        UnityEngine.PluginMeter.Report = (plugin, operation, ticks) =>
+        {
+            if (!reported.TryGetValue(plugin, out string? id))
+                reported[plugin] = id = $"LabAPI/{plugin}";
+            sdk::SLForge.SDK.Plugin.PluginCosts.Report(id, operation, ticks);
+        };
         Player.RoleSet = OnRoleSet;
         Aims.Follow();
         Timing.Failed = error =>
@@ -83,27 +90,29 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
             _loader = new PluginLoader(Commands);
             _loader.LoadAll();
         });
-        RunEvery(Frame, () =>
+        RunEvery(Frame, RunFrame);
+    }
+
+    private void RunFrame()
+    {
+        ServerTurn.Flush(error => Logger.Write("LabAPI", "ERROR", $"What a plugin did in an event failed: {error}"));
+        MainThread.Update(error => Logger.Write("LabAPI", "ERROR", $"What a plugin had waited for failed: {error}"));
+        _newcomers?.Update(ServerTurn.Frame % ConnectionFrames == 0);
+        FollowDummies();
+        _actions.Update();
+        _corpses.Update();
+        if (ServerTurn.Frame % ConnectionFrames == 0)
         {
-            ServerTurn.Flush(error => Logger.Write("LabAPI", "ERROR", $"What a plugin did in an event failed: {error}"));
-            MainThread.Update(error => Logger.Write("LabAPI", "ERROR", $"What a plugin had waited for failed: {error}"));
-            _newcomers?.Update(ServerTurn.Frame % ConnectionFrames == 0);
-            FollowDummies();
-            _actions.Update();
-            _corpses.Update();
-            if (ServerTurn.Frame % ConnectionFrames == 0)
-            {
-                foreach (Player player in Player.List)
-                    player.ReadConnection();
-                Respawning.WaveManager.Refresh();
-            }
-            Timing.Update();
-            UnityEngine.Scene.Update();
-            _seenRoles.Update();
-            _seenRooms.Update();
-            DisplayCanvas.Flush(error => Logger.Write("LabAPI", "ERROR", $"A plugin failed when a screen was ready: {error}"));
-            ServerSpecificSettingsSync.Update(error => Logger.Write("LabAPI", "ERROR", $"A plugin failed when a player had changed a setting: {error}"));
-        });
+            foreach (Player player in Player.List)
+                player.ReadConnection();
+            Respawning.WaveManager.Refresh();
+        }
+        Timing.Update();
+        UnityEngine.Scene.Update();
+        _seenRoles.Update();
+        _seenRooms.Update();
+        DisplayCanvas.Flush(error => Logger.Write("LabAPI", "ERROR", $"A plugin failed when a screen was ready: {error}"));
+        ServerSpecificSettingsSync.Update(error => Logger.Write("LabAPI", "ERROR", $"A plugin failed when a player had changed a setting: {error}"));
     }
 
     public override void OnDisabled()
@@ -114,8 +123,11 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
         _newcomers = null;
         MainThread.Forget();
         Corpses.Stop();
-        Timing.KillCoroutines();
+        Timing.Clear();
         UnityEngine.Scene.Clear();
+        Interactables.Interobjects.DoorUtils.DoorEvents.Forget();
+        Mirror.NetworkServer.OnErrorEvent = null;
+        global::LabApi.Features.Permissions.PermissionsManager.Forget();
         PlayerRoles.Spectating.SpectatableVisibilityManager.ForgetAll();
         try
         {
@@ -129,6 +141,7 @@ public sealed class LabApiPlugin : sdk::SLForge.SDK.Plugin.Plugin
         _respawned.Clear();
         Room.ForgetAll();
         Aims.ForgetAll();
+        UnityEngine.PluginMeter.Report = null;
         Player.RoleSet = null;
         Player.Entering = null;
         Player.ForgetAll();

@@ -261,6 +261,9 @@ fn a_fake_role_needs_a_body_and_a_known_role() {
 #[test]
 fn a_ghost_is_hidden_and_unhurt_until_it_ends() {
     let Some(mut game) = Game::new() else { return };
+    let near = game.session.role(2).unwrap().position;
+    let now = game.now;
+    assert!(game.session.teleport(1, near, &mut game.server, now));
     assert!(game.sees(2, 1));
     game.messages("");
     assert!(game.ghost(1, true));
@@ -292,6 +295,8 @@ fn a_ghost_is_hidden_and_unhurt_until_it_ends() {
     assert!(game.ghost(1, true));
     game.set_role(1, role::SCIENTIST);
     assert!(!game.session.is_ghost(1));
+    let now = game.now;
+    assert!(game.session.teleport(1, near, &mut game.server, now));
     assert!(game.sees(2, 1));
     assert!(!game.ghost(3, true), "a spectator has no body to hide");
 }

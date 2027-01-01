@@ -40,5 +40,17 @@ public static class Logger
     }
 
     internal static void Write(string source, string level, object? message) =>
-        System.Console.Error.WriteLine($"[SLForge:{source}] {level}: {message}");
+        System.Console.Error.WriteLine(Line(source, level, message));
+
+    /// <summary>LabAPI and then the plugin, whose own mark at the start of the text would be a second one.</summary>
+    internal static string Line(string source, string level, object? message)
+    {
+        string text = message?.ToString() ?? string.Empty;
+        if (source == "LabAPI")
+            return $"[SLForge:LabAPI] {level}: {text}";
+        string mark = $"[{source}]";
+        while (text.StartsWith(mark, StringComparison.OrdinalIgnoreCase))
+            text = text[mark.Length..].TrimStart(' ', ':');
+        return $"[SLForge:LabAPI] {level}: {mark} {text}";
+    }
 }

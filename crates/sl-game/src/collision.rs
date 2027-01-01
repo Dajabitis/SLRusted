@@ -161,6 +161,112 @@ pub fn room_of(facility: &Facility, position: Vec3) -> Option<usize> {
         })
 }
 
+// `SpawnableClutterConnector.CheckClutterConflicts`: exact authored room
+// blockers are already registered when the connector registers its rooms. A
+// conflicting TargetClutter is destroyed on both Unity client and server.
+// This models that static decoration lifecycle, never changing motor queries.
+type ClutterWorldBounds = (Vec3, Vec3);
+
+fn clutter_world_bounds(
+    bounds: &sl_physics::data::ClutterBoundsData,
+    position: Vec3,
+    rotation: [f32; 4],
+) -> Option<ClutterWorldBounds> {
+    let center = add(position, rotate(rotation, bounds.center));
+    let half = rotate(rotation, bounds.size_vector).map(|x| x.abs() * 0.5);
+    center
+        .iter()
+        .chain(half.iter())
+        .all(|x| x.is_finite())
+        .then_some((center, half))
+}
+
+fn clutter_intersects(a: ClutterWorldBounds, b: ClutterWorldBounds) -> bool {
+    (0..3).all(|axis| (a.0[axis] - b.0[axis]).abs() <= a.1[axis] + b.1[axis])
+}
+
+fn room_clutter_blockers(data: &ColliderFile, facility: &Facility) -> Vec<ClutterWorldBounds> {
+    let mut blockers = Vec::new();
+    for room in &facility.rooms {
+        let key = format!("room:{}", room.room);
+        if let Some(bounds) = data.clutter_conflicts.room_blockers.get(&key) {
+            blockers.extend(
+                bounds
+                    .iter()
+                    .filter_map(|b| clutter_world_bounds(b, room.position, room.rotation)),
+            );
+        }
+    }
+    blockers
+}
+
+fn blocked_clutter_rows<'a>(
+    data: &'a ColliderFile,
+    key: &str,
+    position: Vec3,
+    rotation: [f32; 4],
+    blockers: &[ClutterWorldBounds],
+    group_of: impl Fn(&ColliderData) -> u32,
+) -> Vec<&'a ColliderData> {
+    let Some(root_name) = key.strip_prefix("connector:") else {
+        return Vec::new();
+    };
+    let Some(default_layer) = data.layers.iter().position(|name| name == "Default") else {
+        return Vec::new();
+    };
+    let Some(targets) = data.clutter_conflicts.connector_targets.get(key) else {
+        return Vec::new();
+    };
+    let Some(rows) = data.prefabs.get(key) else {
+        return Vec::new();
+    };
+    let mut blocked = Vec::new();
+    for target in targets {
+        let Some(bounds) = clutter_world_bounds(&target.bounds, position, rotation) else {
+            continue;
+        };
+        if !blockers.iter().any(|b| clutter_intersects(*b, bounds)) {
+            continue;
+        }
+        // If a row binding is stale or a target contains anything other than
+        // authored ordinary static decoration, retain the entire target. No
+        // names-only inference or blanket collision disabling.
+        if target.bounds.source.is_empty()
+            || target.collider_indices.is_empty()
+            || target.collider_indices.len() != target.row_bindings.len()
+            || !target.collider_indices.windows(2).all(|w| w[0] < w[1])
+        {
+            continue;
+        }
+        let exact: Option<Vec<_>> = target
+            .collider_indices
+            .iter()
+            .zip(&target.row_bindings)
+            .map(|(&index, binding)| {
+                let row = rows.get(index)?;
+                (binding.index == index
+                    && binding.path == row.path
+                    && binding.matrix == row.matrix
+                    && binding.identity_source == row.identity_source
+                    && usize::from(row.layer) == default_layer
+                    && !row.trigger
+                    && !row.pit_killer
+                    && row.keycard_reader.is_none()
+                    && row.wall_panel.is_none()
+                    && row.animated.is_none()
+                    && row.attachments.is_empty()
+                    && row.identity.as_deref().is_none_or(|id| id == root_name)
+                    && group_of(row) == 0)
+                    .then_some(row)
+            })
+            .collect();
+        if let Some(exact) = exact {
+            blocked.extend(exact);
+        }
+    }
+    blocked
+}
+
 /// Builds the collision world. `owners` maps (prefab instance, identity path) to the net id of
 /// the spawned object (see `MapObject::instance` and `MapObject::path`). Also returns the
 /// prefabs that have no collider data.
@@ -185,6 +291,7 @@ pub fn build_collisions_with_executor(
     let glass_layer = layer("Glass");
     let room_owner = |p: Vec3| room_of(facility, p).map_or(0, |i| i as u32 + 1);
     let mut builder = WorldBuilder::new(data);
+    let clutter_blockers = room_clutter_blockers(data, facility);
     let mut missing = Vec::new();
     let mut panel_groups: Vec<u32> = Vec::new();
     let mut place = |key: String,
@@ -299,12 +406,16 @@ pub fn build_collisions_with_executor(
             }
             motion
         };
+        let removed_clutter =
+            blocked_clutter_rows(data, &key, position, rotation, &clutter_blockers, group_of);
         // A chopper's colliders move with the OH-58D root: baking them into the room would leave
-        // invisible walls in the air after takeoff.
+        // invisible walls in the air after takeoff. Exact clutter target rows use
+        // references into this same prefab's ColliderData array, not path guessing.
         let keep = |c: &sl_physics::data::ColliderData| {
-            extras
-                .chopper
-                .is_none_or(|_| c.animated.as_deref() != Some(ANIMATED))
+            !removed_clutter.iter().any(|row| std::ptr::eq(*row, c))
+                && extras
+                    .chopper
+                    .is_none_or(|_| c.animated.as_deref() != Some(ANIMATED))
         };
         let found = builder.add_prefab_with_panels_filtered(
             &key, position, rotation, owner, group_of, panel_of, keep,

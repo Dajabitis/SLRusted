@@ -31,6 +31,7 @@ internal sealed class OwnerSchedule : IDisposable
         Func<TimeSpan, CancellationToken, Task> wait, CancellationToken token)
     {
         string kind = repeat ? "Periodic" : "Delayed";
+        string? method = MethodCosts.NameOf(action);
         void Invoke()
         {
             // Claim this already-dequeued invocation versus Dispose. Do not
@@ -40,7 +41,10 @@ internal sealed class OwnerSchedule : IDisposable
             {
                 if (stopping) return;
             }
-            try { action(); }
+            try
+            {
+                using (MethodCosts.Measure(method)) action();
+            }
             catch (Exception error) { log.Error($"{kind} action failed: {error}"); }
         }
 

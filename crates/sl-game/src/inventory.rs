@@ -428,6 +428,8 @@ pub struct ItemData {
     pub keycard_details: HashMap<i32, Vec<String>>,
     /// `KeycardItem._allowInspect` from each item prefab.
     pub keycard_inspect_allowed: HashSet<i32>,
+    /// KeycardItem.OpenDoorsOnThrow (false unless extracted).
+    keycard_throw_open: HashSet<i32>,
     /// `NametagDetail` word lists of each keycard.
     pub keycard_nametags: HashMap<i32, crate::keycards::Nametag>,
     pub card_variant_counts: HashMap<i32, (usize, usize)>,
@@ -807,6 +809,13 @@ impl ItemData {
                         civilian_downsides: field("CivilianClassDownsidesMultiplier"),
                     },
                 );
+            }
+            if i.script.starts_with("InventorySystem.Items.Keycards.")
+                && i.fields.get("<OpenDoorsOnThrow>k__BackingField").is_some_and(|value| {
+                    value.as_bool() == Some(true) || value.as_i64() == Some(1)
+                })
+            {
+                data.keycard_throw_open.insert(i.item_type);
             }
             for d in i.keycard_details.iter().flatten() {
                 if d.script.ends_with("PredefinedPermsDetail") {
@@ -3731,6 +3740,26 @@ impl Inventories {
         self.dirty_capacity.remove(&conn);
     }
 
+    /// Permissions of a live ground pickup, not those of its thrower. The caller has
+    /// checked that the pickup lies in the world with this serial.
+    pub(crate) fn thrown_keycard_permissions(&self, item_type: i32, serial: u16) -> Option<u16> {
+        if !self.data.keycard_throw_open.contains(&item_type)
+            || self.data.single_use_keycards.contains_key(&item_type)
+        {
+            return None;
+        }
+        if self
+            .keycard_details(item_type)
+            .is_some_and(|details| details.iter().any(|d| d.ends_with("CustomPermsDetail")))
+        {
+            return self
+                .card_states
+                .get(&serial)
+                .map(|(permissions, _)| *permissions);
+        }
+        self.data.keycard_permissions.get(&item_type).copied()
+    }
+
     /// The door permissions the player holds: those of the keycard in hand
     /// (`DoorPermissionsPolicy.CheckPermissions` via `CurInstance`).
     pub fn held_permissions(&self, conn: ConnectionId) -> u16 {
@@ -4368,6 +4397,34 @@ impl Inventories {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thrown_card_requires_an_enabled_template_of_its_own() {
+        let mut data = ItemData::default();
+        data.keycard_throw_open.insert(item::KEYCARD_O5);
+        data.keycard_permissions.insert(item::KEYCARD_O5, 4);
+        data.keycard_permissions.insert(item::KEYCARD_SCIENTIST, 1);
+        let mut inventories = Inventories::new(data);
+        assert_eq!(
+            inventories.thrown_keycard_permissions(item::KEYCARD_O5, 8),
+            Some(4)
+        );
+        assert!(
+            inventories
+                .thrown_keycard_permissions(item::KEYCARD_SCIENTIST, 8)
+                .is_none()
+        );
+        // A custom card has the permissions of its serial, not of its type.
+        inventories.data.keycard_details.insert(
+            item::KEYCARD_O5,
+            vec!["InventorySystem.Items.Keycards.CustomPermsDetail".into()],
+        );
+        assert!(
+            inventories
+                .thrown_keycard_permissions(item::KEYCARD_O5, 8)
+                .is_none()
+        );
+    }
 
     #[test]
     fn tape_primary_action_block_matches_pb2() {

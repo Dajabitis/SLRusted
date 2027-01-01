@@ -33,14 +33,17 @@ release is also what `release` gets.
 ## Update
 
 Press **Reinstall**, or turn on `AUTO_UPDATE` and restart. `slrusted.toml`, `slforge.toml`, configs, plugins
-and maps stay. The game is downloaded again only when the package makes `data` in another way or from
-another build. To have it made anew, delete the `data` folder before the Reinstall.
+and maps stay. A `data` folder that is there stays too, also one you have uploaded yourself. It is made anew only
+when a file is missing or the package is for another build of the game.
+
+A newer package can read more from the game; the console or `install.log` says so. To get that, delete the `data`
+folder before the Reinstall.
 
 `AUTO_UPDATE` never keeps the server from starting:
 
 - When the repository cannot be reached, the installed version starts.
 - When a new version ends before "Server started", the next start goes back to the one before and waits for a newer one.
-- A version that needs new `data` is not installed; the console says to press **Reinstall**.
+- A version for another build of the game, or one that needs a file `data` does not have, is not installed; the console says to press **Reinstall**.
 
 A package supports one build of the game. When Steam already gives a newer one, the installation stops
 and says so; it needs a package made for that build. `VERSION` and `BUILD` in
@@ -67,7 +70,8 @@ reads `slrusted.zip.sha256` to see whether there is a newer version and whether 
 
 writes `dist/slrusted.zip` and `dist/egg-slrusted.json`. It needs `zig`, `cargo-zigbuild`, the .NET 10
 SDK, Python and `zip`. The packaged server runs with glibc 2.36 or later. Nothing from the game is in the ZIP.
-`THIRD-PARTY-NOTICES.txt` in it has the licenses of the libraries; `tools/egg/notices.py` collects them.
+`LICENSE-NOTICE.txt` in it says which license is for what and where the source of the build is.
+`THIRD-PARTY-NOTICES.txt` has the licenses of the libraries; `tools/egg/notices.py` collects them.
 
 The package brings its own .NET 10, Microsoft's portable one, so the server also runs in an image without
 .NET. `dotnet_root` in `.config/SLForge/slforge.toml` selects it; an update adds the line to older files.

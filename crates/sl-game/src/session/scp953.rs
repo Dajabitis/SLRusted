@@ -707,6 +707,55 @@ impl Session {
         }
     }
 
+    pub(crate) fn admin_grapple(
+        &mut self,
+        victim: ConnectionId,
+        players: &Players,
+        world: &mut World,
+        server: &mut MirrorServer,
+        now: f64,
+    ) -> Result<(), &'static str> {
+        let target = self
+            .roles
+            .get(&victim)
+            .filter(|role| role.is_alive() && crate::roles::is_human(role.role))
+            .filter(|_| self.fpc.contains_key(&victim) && players.get(victim).is_some())
+            .filter(|_| !self.scp953_grappled(victim))
+            .ok_or("Provided target is not grapple-able.")?;
+        let params = self
+            .scp953_params
+            .clone()
+            .ok_or("SCP-953 is unavailable in this round.")?;
+        let owner = self
+            .order
+            .iter()
+            .copied()
+            .filter(|&conn| players.is_dummy(conn))
+            .filter_map(|conn| {
+                let state = self.scp953.get(&conn)?;
+                let role = self.roles.get(&conn)?;
+                (role.is_alive()
+                    && state.hunting_fully(&params)
+                    && state.pounce_state == scp953::pounce_state::CHARGING
+                    && state.grapple.is_none())
+                .then(|| (conn, sqr_distance(role.position, target.position)))
+            })
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map(|(conn, _)| conn)
+            .ok_or("No nearby dummy SCP-953s charging in fox hunt found.")?;
+        let state = self.scp953.get_mut(&owner).expect("selected live dummy");
+        let serial = state.next_serial.unwrap_or_else(|| {
+            self.scp953_serial_clock = self.scp953_serial_clock.wrapping_add(1).max(1);
+            self.scp953_serial_clock
+        });
+        let mut actions = Vec::new();
+        state.start_grapple(&params, owner, victim, serial, &mut actions);
+        for action in actions {
+            self.run_scp953_action(owner, action, players, world, server, now);
+        }
+        Ok(())
+    }
+
     /// `Scp953GrappleHandler.ServerInitializeGrapple`: drop everything, grapple the
     /// victim, spawn the simulator sync.
     fn scp953_grapple_init(

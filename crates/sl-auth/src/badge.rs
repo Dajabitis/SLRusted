@@ -136,7 +136,8 @@ impl BadgeToken {
 /// - overwatch mode: `0x1000`;
 /// - any staff/management/global banning flag: `0x1020000`;
 /// - the token's `RaPermissions` (or full permissions when 0 and northwood access is on)
-///   when the matching access switch allows it.
+///   when the matching access switch allows it. Stricter than the game on purpose: there one
+///   of the two is enough for full permissions.
 pub fn global_perms(
     token: &BadgeToken,
     verified: bool,
@@ -144,7 +145,7 @@ pub fn global_perms(
     full_perm: u64,
 ) -> u64 {
     let mut perms = 0u64;
-    let ra = if token.ra_permissions == 0 || access.northwood {
+    let ra = if token.ra_permissions == 0 && access.northwood {
         full_perm
     } else {
         token.ra_permissions
@@ -295,13 +296,16 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(global_perms(&t, false, access, full), 0x102_0000 | 0x100);
-        // RaPermissions 0 with northwood access means full permissions.
         t.ra_permissions = 0;
+        assert_eq!(global_perms(&t, false, access, full), 0x102_0000);
+        // RaPermissions 0 with northwood access means full permissions.
         let access = StaffAccess {
             northwood: true,
             ..Default::default()
         };
         assert_eq!(global_perms(&t, false, access, full), 0x102_0000 | full);
+        t.ra_permissions = 0x100;
+        assert_eq!(global_perms(&t, false, access, full), 0x102_0000 | 0x100);
         // Management on a verified server adds the two verified-only bits.
         let mut m = token();
         m.staff = false;

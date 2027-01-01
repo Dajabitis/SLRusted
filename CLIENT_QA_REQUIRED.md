@@ -1,5 +1,17 @@
 # Original-client acceptance
 
+## Players out of sight · works in game, as reported by the owner on 31 December 2026
+
+Two players, and a third who watches.
+
+1. Walk away from each other and back, inside and on the surface: the other one never appears out of
+   nowhere or stands frozen where they were last seen.
+2. Ride an elevator from one level to the other, together and one after the other. Meet at the doors.
+3. Put on SCP-268: the other one loses sight of you, and sees you again after it ends.
+4. SCP-096 rages far from its target: it finds it, and does not see who is not a target.
+5. SCP-049 with a zombie, and two other SCPs: teammates keep their outlines from far away.
+6. A spectator, Overwatch and SCP-079 see players on every level. Radio and intercom work between levels.
+
 ## Round restart without the wait · pending (27 December 2026)
 
 1. `roundrestart` in the lobby, during a round and after a round has ended, several times in a row:
@@ -20,7 +32,8 @@
 6. `mp create Teleport` twice, link them with `mp modify targets add <id>`, walk in. A
    `PlayerSpawnpoint` with a role spawns that role there, facing its arrow.
 7. `mp objimport <model>`, then `mp create` it: the faces look outward and close without gaps, colours
-   match the materials, and it is solid. Repeat with `solid`.
+   match the materials, and it is solid. Repeat with `solid`. Drag the flat one with `mp position grab`:
+   its triangles stay together. A player who joins late sees it the same.
 8. `mp create Door`, then `mp modify doortype` through the types: each opens with its buttons and can be
    walked through without rubber-banding. Repeat with `requiredpermissions Checkpoints`, with and
    without the card, and drag one with `mp position grab`. Also walk through an opened garage door of

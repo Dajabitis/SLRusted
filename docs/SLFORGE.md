@@ -6,8 +6,8 @@
 > [SLFORGE-CURRENT.md](SLFORGE-CURRENT.md) and
 > [SLFORGE-BREAKING-CLEANUP.md](SLFORGE-BREAKING-CLEANUP.md).
 
-ABI 22: [раздельные замеры Rust, C# и полного моста](SLFORGE-DAMAGE-MEASUREMENTS.md).
-[Обёртки нативных модулей](SLFORGE-NATIVE-WRAPPER-PLAN.md) пока только в плане.
+ABI 22: [раздельные замеры Rust, C# и полного моста](archive/slforge/SLFORGE-DAMAGE-MEASUREMENTS.md).
+[Обёртки нативных модулей](archive/slforge/SLFORGE-NATIVE-WRAPPER-PLAN.md) пока только в плане.
 
 ## Публичный SDK: с чего начать
 

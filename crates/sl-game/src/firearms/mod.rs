@@ -1238,7 +1238,7 @@ impl Firearms {
                 &tmpl.attachment_table,
                 serial,
                 f.code,
-                ctx.scp1853_intensity,
+                ctx,
                 now,
                 &mut out,
             ),

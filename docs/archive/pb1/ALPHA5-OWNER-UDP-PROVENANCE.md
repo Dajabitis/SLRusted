@@ -11,15 +11,15 @@ No game/server/stock-client or Central Server execution is implied. The combined
 
 ## Receive limits at 4b0e7de0
 
-Source review only. The [historical limits](resource-limits.md) are not the
+Source review only. The [historical limits](../../resource-limits.md) are not the
 contract of the Alpha 5 gameplay driver.
 
 ### Default gameplay path
 
-- [`main.rs`](../crates/slrusted/src/main.rs) uses `NetDriver::bind_game_owner`. Each
+- [`main.rs`](../../../crates/slrusted/src/main.rs) uses `NetDriver::bind_game_owner`. Each
   `UdpHost::poll` permits 4,096 receive attempts by default (datagrams,
   resets and interruptions; WouldBlock ends the turn). This is not a TPS limit.
-- [`channel.rs`](../crates/litenet/src/channel.rs) records a new reliable ACK only after the owner
+- [`channel.rs`](../../../crates/litenet/src/channel.rs) records a new reliable ACK only after the owner
   path retains a body or fragment. A gap without a funded prefix or a refused
   reservation leaves responsibility with the sender. An ACK is not proof of
   gameplay execution: Mirror validation, rate and scene rules still apply.

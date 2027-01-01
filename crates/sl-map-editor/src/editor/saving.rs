@@ -179,6 +179,7 @@ impl MapEditor {
             }));
         };
         let (name, imported) = self.library.import_mesh(path, options, overwrite)?;
+        self.replace_changed_schematics();
         let skipped = match imported.skipped {
             0 => String::new(),
             count => format!(" ({count} too thin, left out)"),

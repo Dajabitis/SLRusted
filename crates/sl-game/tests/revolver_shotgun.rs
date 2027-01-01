@@ -30,7 +30,11 @@ impl AmmoBank for Bank {
 }
 
 fn templates() -> Option<FirearmTemplates> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/world/items.json");
+    let data = std::env::var_os("SLRUSTED_TEST_DATA").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"),
+        std::path::PathBuf::from,
+    );
+    let path = data.join("world/items.json");
     if !path.exists() {
         fixture_guard::missing(path.display());
         return None;
@@ -704,27 +708,53 @@ fn shotgun_shell_reload_is_staged_and_cancellable() {
     // The client cancels with header Stop (Shoot/Zoom press).
     fa.on_command(serial, &[reloader, 2], &mut bank, t + 2.0)
         .unwrap();
-    run(&mut fa, serial, &mut bank, t + 2.0, t + 2.5);
-    assert!(!fa.get(serial).unwrap().busy());
-    assert_eq!(fa.get(serial).unwrap().magazine_ammo(), loaded);
+    // Clearing the Reload flag does not abort the current authored insertion
+    // clip; it exits at its controller threshold, then chambers on empty.
+    let mut stop_time = None;
+    for i in 1..=400 {
+        let at = t + 2.0 + f64::from(i) * 0.01;
+        let effects = fa.update(serial, &mut bank, at);
+        if effects.iter().any(|e| {
+            matches!(e, Effect::Rpc { payload, .. }
+            if payload == &[reloader, 2])
+        }) {
+            stop_time = Some(at);
+            break;
+        }
+    }
+    let stop_time = stop_time.expect("authored cancel animation must stop");
+    let gun = fa.get(serial).unwrap();
+    assert!(!gun.busy());
+    let committed = gun.magazine_ammo() + gun.chambered();
+    assert!(committed >= loaded && committed <= loaded + 2);
     assert_eq!(
-        bank.ammo(item::AMMO_12GAUGE) as i32 + loaded,
+        bank.ammo(item::AMMO_12GAUGE) as i32 + committed,
         20,
         "no shells lost or duplicated"
     );
-    // Immediately after a cancel the reloader ignores requests for 0.7 s.
-    fa.on_command(serial, &[reloader, 0], &mut bank, t + 2.1)
-        .unwrap();
+    // The native limiter begins on the final Stop RPC rather than the input.
+    assert!(
+        fa.on_command(serial, &[reloader, 0], &mut bank, stop_time + 0.1)
+            .unwrap()
+            .is_empty()
+    );
     assert!(!fa.get(serial).unwrap().busy());
-    fa.on_command(serial, &[reloader, 0], &mut bank, t + 2.9)
+    fa.on_command(serial, &[reloader, 0], &mut bank, stop_time + 0.71)
         .unwrap();
     assert!(fa.get(serial).unwrap().busy());
-    run(&mut fa, serial, &mut bank, t + 2.9, t + 12.0);
-    assert_eq!(
-        fa.get(serial).unwrap().magazine_ammo() + fa.get(serial).unwrap().chambered(),
-        14
+    run(
+        &mut fa,
+        serial,
+        &mut bank,
+        stop_time + 0.71,
+        stop_time + 12.0,
     );
-    assert_eq!(bank.ammo(item::AMMO_12GAUGE), 6);
+    let gun = fa.get(serial).unwrap();
+    assert_eq!(gun.magazine_ammo(), 14);
+    assert_eq!(
+        bank.ammo(item::AMMO_12GAUGE) as i32 + gun.magazine_ammo() + gun.chambered(),
+        20
+    );
 }
 
 #[test]
@@ -1051,12 +1081,14 @@ fn shotgun_cancel_and_holster_leave_no_late_stop_for_the_next_idle_period() {
     // Checking after re-equip is essential: a command while holstered would
     // be rejected before the reloader saw it, even with a stale token.
     fa.on_equipped(serial, 4.2);
-    assert!(!fa.get(serial).unwrap().busy());
+    assert!(fa.get(serial).unwrap().busy());
     assert!(
         fa.on_command(serial, &stop, &mut bank, 4.3)
             .unwrap()
             .is_empty()
     );
+    run(&mut fa, serial, &mut bank, 4.3, 4.8);
+    assert!(!fa.get(serial).unwrap().busy());
     let gun = fa.get(serial).unwrap();
     assert_eq!((gun.magazine_ammo(), gun.chambered()), (12, 2));
     assert_eq!(bank.ammo(item::AMMO_12GAUGE), 20);
@@ -1148,14 +1180,20 @@ fn shotgun_empty_unload_is_rejected_then_reload_completes() {
     assert!(!fa.get(serial).unwrap().busy());
     assert_eq!(bank.ammo(item::AMMO_12GAUGE), 34);
 
+    assert!(
+        fa.on_command(serial, &[reloader, 0], &mut bank, 12.1)
+            .unwrap()
+            .is_empty(),
+        "the rejected idle request sends STOP and starts the stock limiter"
+    );
     let reload = fa
-        .on_command(serial, &[reloader, 0], &mut bank, 12.1)
+        .on_command(serial, &[reloader, 0], &mut bank, 12.71)
         .unwrap();
     assert_eq!(
         shotgun_reload_effects(reloader, &reload),
         [Start, Phase(0, false)]
     );
-    let finish = run(&mut fa, serial, &mut bank, 12.1, 25.0);
+    let finish = run(&mut fa, serial, &mut bank, 12.71, 25.0);
     assert_eq!(
         shotgun_reload_effects(reloader, &finish),
         [Phase(1, false), Stop]

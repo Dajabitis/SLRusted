@@ -77,6 +77,8 @@ pub struct Visit<'a> {
     /// What it spawns, in world space.
     pub placement: Option<Placement>,
     pub animator: Option<&'a Arc<Controller>>,
+    /// A primitive whose shape needs its parents.
+    pub sheared: bool,
     block: &'a Block,
 }
 
@@ -258,6 +260,18 @@ impl Schematic {
             .and_then(|name| self.animators.get(name))
     }
 
+    /// Whether one of its primitives is sheared when its root is here.
+    pub fn is_sheared(&self, root: Transform) -> bool {
+        let mut found = false;
+        self.place(
+            root,
+            0,
+            |visit| found |= visit.sheared,
+            &mut BTreeMap::new(),
+        );
+        found
+    }
+
     pub fn ids(&self) -> impl Iterator<Item = i64> {
         self.blocks.iter().map(|block| block.object_id)
     }
@@ -335,6 +349,7 @@ impl Schematic {
                             is_static,
                             hidden: false,
                             parent: None,
+                            local: None,
                         })
                     }
                     Some(None) => None,
@@ -343,6 +358,9 @@ impl Schematic {
                         None
                     }
                 };
+                let sheared = block.block_type == block::PRIMITIVE
+                    && placement.is_some()
+                    && transform.shear().is_some();
                 let [x, y, z] = block.rotation.into();
                 out(Visit {
                     id: block.object_id,
@@ -354,6 +372,7 @@ impl Schematic {
                     scale,
                     placement,
                     animator,
+                    sheared,
                     block,
                 });
                 // A nested schematic's blocks are not spawned twice.

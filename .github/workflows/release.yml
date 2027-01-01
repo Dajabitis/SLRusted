@@ -31,7 +31,7 @@ jobs:
     steps:
       - name: Only dev is released
         run: '[ "$GITHUB_REF" = refs/heads/dev ] || { echo "::error::Choose the branch dev"; exit 1; }'
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -60,10 +60,10 @@ jobs:
       VERSION: ${{ inputs.version }}
       NOTE: ${{ inputs.note }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: package-*
           merge-multiple: true

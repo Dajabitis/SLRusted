@@ -71,7 +71,7 @@ public sealed class GameHost
         Notifications = new GameNotifications(
             Plugins, recordCost, recordFailure, NextGenBeforeDamage, NextGenAfterDamage);
         OwnerWork = new OwnerWorkPump(Plugins, recordCost, recordFailure);
-        Commands = new(Plugins);
+        Commands = new(Plugins, recordCost);
     }
 
     private static GameRouteOptions CaptureRoutes() =>

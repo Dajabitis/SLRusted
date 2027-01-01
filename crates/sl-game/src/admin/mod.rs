@@ -71,6 +71,8 @@ pub struct Requests {
     pub redirect_port: Option<u16>,
     /// `QueryServer.DisconnectAllClients` (`query kickall`).
     pub query_kick_all: bool,
+    /// Explicit local operator request for the Central Server's reported IP.
+    pub central_ip_lookup: bool,
     /// `QueryCommandSender.Disconnect` (`disconnect` from a query client).
     pub query_disconnect: Option<sl_console::QueryClientId>,
     /// `TranslationReader.Refresh` (`reloadtranslations`).
@@ -164,6 +166,8 @@ pub struct ServerInfo {
     pub crypto_debug: bool,
     /// The permissions plugins told about, for `perm permissions`.
     pub declared_permissions: Option<fn() -> Vec<DeclaredPermission>>,
+    /// What the `rspark` command shows; `None` when it is turned off.
+    pub rspark: Option<std::rc::Rc<std::cell::RefCell<sl_metrics::rspark::Rspark>>>,
 }
 
 /// The gameplay config keys `BanCommand` and `BanPlayer` read.
@@ -236,6 +240,7 @@ impl Default for ServerInfo {
             translations: None,
             crypto_debug: false,
             declared_permissions: None,
+            rspark: None,
         }
     }
 }

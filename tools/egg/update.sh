@@ -62,7 +62,7 @@ rm -rf "$new" "$state/previous"
 mkdir "$new" "$state/previous"
 if ! download "$state/new.zip" "$sum" 300 || ! unzip -qo "$state/new.zip" -d "$new"; then
     say "The download failed, starting the installed version"
-elif [ "$(data_version "$new")" != "$(cat data/world/.made-from 2>/dev/null)" ]; then
+elif ! data_fits "$new"; then
     echo "$sum" >"$state/reinstall"
     say "The newest $channel needs new data from the game, press Reinstall to get it"
 else
@@ -72,6 +72,7 @@ else
         echo "$sum" >"$state/installed"
         echo "$channel" >"$state/channel"
         say "Updated"
+        grep '^This package may read more' "$state/log" || true
     else
         say "The update failed, going back"
         go_back

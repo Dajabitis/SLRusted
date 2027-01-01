@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using SLForge.Host.Loader;
 using SLForge.SDK.Events;
 using SLForge.SDK.Plugin;
@@ -8,7 +9,7 @@ internal enum CommandClaimResult { Unclaimed, Busy, Claimed, Closed }
 internal enum CommandExecutionResult { UnknownTicket, Denied, StaleClaim, Handled, Failed, Closed }
 
 /// <summary>Managed half of an owner-thread query/execute transaction. No wire installed.</summary>
-internal sealed class GameCommandDispatcher(PluginManager<Plugin> plugins)
+internal sealed class GameCommandDispatcher(PluginManager<Plugin> plugins, Action<string, string, long>? recordCost = null)
 {
     private sealed record Pending(long Ticket, long Generation, long Registration, PluginCommandContext Invocation,
         string? PluginPermission);
@@ -91,6 +92,7 @@ internal sealed class GameCommandDispatcher(PluginManager<Plugin> plugins)
             var candidate = active[i];
             if (candidate.Owner.Number != claim.Generation) continue;
             object? previous = SlForgeNative.SubscriptionTag;
+            long started = Stopwatch.GetTimestamp();
             try
             {
                 SlForgeNative.SubscriptionTag = candidate.Owner;
@@ -104,7 +106,12 @@ internal sealed class GameCommandDispatcher(PluginManager<Plugin> plugins)
                     ? claim.Invocation.Failed ? CommandExecutionResult.Failed : CommandExecutionResult.Handled
                     : CommandExecutionResult.StaleClaim;
             }
-            finally { SlForgeNative.SubscriptionTag = previous; }
+            finally
+            {
+                SlForgeNative.SubscriptionTag = previous;
+                try { recordCost?.Invoke(candidate.Owner.Id, "command", started); }
+                catch (Exception) { /* Timing is best effort. */ }
+            }
         }
         return CommandExecutionResult.StaleClaim;
     }

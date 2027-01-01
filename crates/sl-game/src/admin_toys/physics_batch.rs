@@ -181,6 +181,16 @@ impl AdminToys {
         physics: &mut PhysicsWorld,
         world: &World,
     ) {
+        for &id in ids {
+            let shear = self
+                .toys
+                .get(&id)
+                .filter(|toy| toy.parent != 0)
+                .and_then(|toy| self.world_transform(toy, world).shear());
+            if let Some(toy) = self.toys.get_mut(&id) {
+                toy.shear = shear;
+            }
+        }
         for chunk in ids.chunks(MAX_BODY_EDITS) {
             let mut edits = Vec::new();
             for &id in chunk {
@@ -191,7 +201,7 @@ impl AdminToys {
                 if placements.is_empty() {
                     continue;
                 }
-                let (position, rotation, scale) = self.resolve_pose(toy, world);
+                let (position, rotation, scale) = self.body_pose(toy, world);
                 edits.push(BodyEdit::Create {
                     id,
                     placements,

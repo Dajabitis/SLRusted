@@ -173,6 +173,25 @@ fn rebase_chamber_history(
     }
 }
 
+/// FirstPersonMovementModule.OnWaypointMoved also rotates the dummy's world-space
+/// MouseLook. A dummy has no local client updating that view; its FPC rotation stays
+/// relative to the chamber while its operator movement/look uses the world yaw here.
+fn carry_chamber_passenger(
+    role: &mut PlayerRole,
+    conn: ConnectionId,
+    delta_rotation: [f32; 4],
+    transform: impl Fn(Vec3) -> Vec3,
+) {
+    role.position = transform(role.position);
+    // Players::spawn_dummy allocates negative connection IDs, below the dedicated host.
+    if conn < HOST_CONNECTION {
+        role.yaw = (role.yaw + crate::geometry::yaw_of(delta_rotation)).rem_euclid(360.0);
+    }
+}
+
+#[cfg(test)]
+mod kinematic_parity_tests;
+
 #[cfg(test)]
 mod elevator_history_tests {
     use super::*;
@@ -287,6 +306,7 @@ mod firearms;
 mod flyby;
 mod grenade_actions;
 mod hitreg;
+mod thrown_keycard;
 pub mod intercom;
 mod jailbird;
 pub mod landline;
@@ -299,6 +319,8 @@ mod microhid;
 mod movement;
 mod objectives;
 mod outlines;
+pub(crate) use outlines::AdminOutline;
+mod pickup_glass;
 mod pit_death;
 pub mod plugins;
 mod pocket_dimension;
@@ -324,6 +346,7 @@ mod seasonal_objects;
 pub mod spectating;
 pub mod sss;
 mod tantrum;
+mod visibility;
 mod tesla;
 mod visualize;
 mod warhead;
@@ -686,6 +709,7 @@ pub struct Session {
     pub(crate) searches: crate::pickups::Searches,
     /// The admin toys (`spawntoy`): their prefabs, searches and target damage reports.
     pub(crate) admin_toys: crate::admin_toys::AdminToys,
+    pub(crate) stripdown: Option<crate::admin::commands::stripdown::Selection>,
     /// Custom-world zones and the fog they apply (`environment::CustomZones`).
     pub(crate) custom_zones: crate::environment::CustomZones,
     /// `ServerSpecificSettingsSync`: the server settings tab and its implementation examples.
@@ -1059,6 +1083,7 @@ impl Session {
             inventories: None,
             searches: crate::pickups::Searches::with_schema(schema.clone()),
             admin_toys: crate::admin_toys::AdminToys::with_schema(schema),
+            stripdown: None,
             custom_zones: crate::environment::CustomZones::default(),
             sss: sss::Sss::default(),
             sss_permission_cache: HashMap::new(),
@@ -1577,6 +1602,8 @@ impl Session {
         }
         self.admin_toys.attach_physics(&mut physics, world);
         self.elevators.bind_gate_b_colliders(&physics);
+        // Applied door state belongs to this collision world, just like chamber and locker state.
+        self.door_states.clear();
         self.chamber_states.clear();
         self.locker_states.clear();
         self.lockers.refresh_physics();
@@ -1739,8 +1766,8 @@ impl Session {
                     continue;
                 };
                 let previous = role.position;
-                let position = transform(previous);
-                role.position = position;
+                carry_chamber_passenger(role, conn, delta_rotation, transform);
+                let position = role.position;
                 if elevator_trace() {
                     eprintln!(
                         "elevator trace group={} chamber={} passenger={} from={previous:?} \
@@ -1817,6 +1844,7 @@ impl Session {
             }
         }
         Self::sample_chambers(&self.elevators, dynamics, &mut self.waypoints);
+        self.publish_pickup_glass_damage(world);
         self.activate_dropped_throwables(world, server, now);
         for (id, motion) in self.runtime.physics_updates.drain(..) {
             if let Some(serial) =
@@ -5875,6 +5903,11 @@ impl Session {
         self.role_trace.lines(filter)
     }
 
+    /// Number of older diagnostic events discarded by the retention limit.
+    pub fn role_trace_discarded(&self) -> u64 {
+        self.role_trace.discarded()
+    }
+
     /// Attaches a diagnostic note to the next recorded role change. Consumed by that change.
     pub fn note_next_role_change(&mut self, note: &'static str) {
         self.trace_note = note;
@@ -8018,8 +8051,6 @@ impl Session {
         #[cfg(feature = "profiling")]
         let _span = sl_profiling::begin(sl_profiling::scopes::FPC_DISTRIBUTION);
         self.refresh_scp106_sync_damage(players, now);
-        let mut hidden = self.scp106_hidden_pairs(players, now);
-        self.add_ghost_pairs(&mut hidden);
         let targets = &mut self.runtime.position_targets;
         targets.clear();
         targets.extend(self.order.iter().copied().filter_map(|conn| {
@@ -8028,6 +8059,16 @@ impl Session {
             }
             Some((conn, players.get(conn)?.player_id, *self.fpc.get(&conn)?))
         }));
+        let submerged = self.scp106_hidden_pairs(players, now);
+        let mut hidden = std::mem::take(&mut self.runtime.hidden_targets);
+        self.hidden_targets(
+            ready_clients,
+            &self.runtime.position_targets,
+            &submerged,
+            &mut hidden,
+        );
+        let targets = &self.runtime.position_targets;
+        let row = |ordinal: usize| &hidden[ordinal * targets.len()..][..targets.len()];
         if let Some(preparation) = preparation.filter(|executor| {
             // A bounded staging area. Larger games use the same immediate owner path.
             ready_clients.len() <= 128
@@ -8043,7 +8084,7 @@ impl Session {
                     &mut self.sent,
                     *receiver,
                     targets,
-                    &hidden,
+                    row(ordinal),
                     packet.reset(self.network.fpc_position_id, ordinal),
                 );
             }
@@ -8059,18 +8100,19 @@ impl Session {
                 server.send_packed(*receiver, packet.bytes(), RELIABLE, now);
             }
         } else {
-            for &(receiver, _) in ready_clients {
+            for (ordinal, &(receiver, _)) in ready_clients.iter().enumerate() {
                 let packet = &mut self.runtime.position_packet;
                 Self::prepare_position_packet(
                     &mut self.sent,
                     receiver,
                     targets,
-                    &hidden,
+                    row(ordinal),
                     packet.reset(self.network.fpc_position_id, 0),
                 );
                 server.send_packed(receiver, packet.bytes(), RELIABLE, now);
             }
         }
+        self.runtime.hidden_targets = hidden;
         true
     }
 
@@ -8078,7 +8120,7 @@ impl Session {
         sent: &mut PositionHistory,
         receiver: ConnectionId,
         targets: &[(ConnectionId, i32, FpcState)],
-        hidden: &HashSet<(ConnectionId, ConnectionId)>,
+        hidden: &[bool],
         entries: &mut Vec<(i32, SyncData)>,
     ) {
         let history = sent.entry(receiver).or_default();
@@ -8091,10 +8133,10 @@ impl Session {
                 .count();
             history.reserve(additional);
         }
-        for &(target, player_id, state) in targets {
+        for (index, &(target, player_id, state)) in targets.iter().enumerate() {
             if target != receiver {
                 // FpcServerPositionDistributor.GetNewSyncData resets the hidden delta baseline.
-                if !hidden.is_empty() && hidden.contains(&(receiver, target)) {
+                if hidden.get(index).is_some_and(|hidden| *hidden) {
                     history.remove(&target);
                     continue;
                 }
@@ -12356,7 +12398,7 @@ mod view_yaw_tests {
             &mut session.sent,
             receiver,
             &targets,
-            &Default::default(),
+            &[],
             &mut entries,
         );
         assert_eq!(
@@ -12368,7 +12410,7 @@ mod view_yaw_tests {
             &mut session.sent,
             receiver,
             &targets,
-            &Default::default(),
+            &[],
             &mut entries,
         );
         assert_eq!(entries, [(2, SyncData::delta(&state, &state))]);
@@ -12378,7 +12420,7 @@ mod view_yaw_tests {
             &mut session.sent,
             receiver,
             &targets,
-            &Default::default(),
+            &[],
             &mut entries,
         );
         assert_eq!(entries[0].1.rotation, Some((22, 0)));
@@ -12396,7 +12438,7 @@ mod view_yaw_tests {
             &mut session.sent,
             receiver,
             &targets,
-            &Default::default(),
+            &[],
             &mut entries,
         );
         let history = &session.sent[&receiver];

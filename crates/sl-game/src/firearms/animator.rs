@@ -24,6 +24,8 @@ pub(crate) enum Op {
     Equip,
     /// `DoubleActionModule.SetCocked` (PersistentListenerMode.Bool is 6).
     SetCocked(bool),
+    /// DoubleActionModule.OnDecockingAnimComplete: fires the pending reload/spin trigger.
+    EndDecock,
     /// `CylinderAmmoModule.RotateCylinder`.
     RotateCylinder(i32),
     /// `CylinderAmmoModule.UnloadAllChambers`.
@@ -80,6 +82,7 @@ impl Op {
             "StopReloadingAndUnloading" => Op::Stop,
             "Equip" => Op::Equip,
             "SetCocked" => Op::SetCocked(bool_arg),
+            "OnDecockingAnimComplete" => Op::EndDecock,
             "RotateCylinder" => Op::RotateCylinder(if mode == 3 { int as i32 } else { 1 }),
             "UnloadAllChambers" => Op::UnloadAllChambers,
             "ServerWithholdAmmo" => Op::WithholdAmmo,
@@ -178,19 +181,57 @@ impl Sequence {
     }
 }
 
-/// Selects the animation state an AnyState transition leads to when `trigger` fires, given the
-/// current animator parameter values, and returns that state's server event sequence. This is
-/// how the revolver/shotgun reload, unload, cock and spin branches are chosen on the server.
-pub(crate) fn triggered_sequence(
-    raw: &RawFirearm,
-    trigger: &str,
-    param: &impl Fn(&str) -> Option<f32>,
-) -> Option<Sequence> {
-    let by_hash = Sequence::by_state(&raw.events);
-    let (_, _, state) = triggered_state(raw, trigger, param, &by_hash)?;
-    let mut seq = by_hash.get(&state.hash)?.clone();
-    seq.loop_clip = state.loop_clip;
-    Some(seq)
+/// Small compiled AnyState selector for reloads whose authored events differ by stock,
+/// role, or the synchronized random byte. Keep order as in the exported controller.
+#[derive(Clone, Debug)]
+pub(crate) struct TriggeredSequences(Vec<(Vec<RawAnimatorCondition>, Sequence)>);
+
+impl TriggeredSequences {
+    pub(crate) fn parse(raw: &RawFirearm, trigger: &str, clutter: &[(u8, bool)]) -> Self {
+        let by_hash = Sequence::states_with_magazine_clutter(&raw.events, clutter);
+        let mut branches = Vec::new();
+        if let Some(animator) = &raw.animator {
+            for layer in &animator.layers {
+                for tr in &layer.any_state_transitions {
+                    if !tr
+                        .conditions
+                        .iter()
+                        .any(|c| c.param == trigger && c.mode == RawAnimatorCondition::IF)
+                    {
+                        continue;
+                    }
+                    let Some(state) = layer
+                        .states
+                        .iter()
+                        .find(|state| Some(state.index) == tr.destination_state)
+                    else {
+                        continue;
+                    };
+                    let Some(mut seq) = by_hash.get(&state.hash).cloned() else {
+                        continue;
+                    };
+                    seq.loop_clip = state.loop_clip;
+                    let conditions = tr
+                        .conditions
+                        .iter()
+                        .filter(|condition| condition.param != trigger)
+                        .cloned()
+                        .collect();
+                    branches.push((conditions, seq));
+                }
+            }
+        }
+        Self(branches)
+    }
+
+    pub(crate) fn select(&self, param: impl Fn(&str) -> Option<f32>) -> Option<&Sequence> {
+        self.0.iter().find_map(|(conditions, sequence)| {
+            conditions
+                .iter()
+                .all(|condition| param(&condition.param).is_some_and(|v| condition.matches(v)))
+                .then_some(sequence)
+        })
+    }
 }
 
 fn triggered_state<'a>(
