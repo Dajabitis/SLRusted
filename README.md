@@ -25,6 +25,8 @@ It is unofficial, not affiliated with Northwood Studios, and contains no game fi
 Ready packages are in the [releases](https://github.com/Dajabitis/SLRusted/releases):
 
 - **Game panel:** import `egg-slrusted.json`. It downloads and installs the rest. [How to use it](docs/EGG.md)
+- **Linux:** `slrusted.zip`, with plugins. Unpack it into an empty folder, run `bash install.sh` once, then
+  `SERVER_PORT=7777 bash start.sh`. [More](docs/EGG.md#without-a-panel)
 - **Windows:** `slrusted-windows.zip` has only the server program, without plugins. You make the `data` folder yourself.
 
 `Nightly` there is the newest build and can have bugs.

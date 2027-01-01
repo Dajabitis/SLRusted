@@ -49,6 +49,23 @@ A package supports one build of the game. When Steam already gives a newer one, 
 and says so; it needs a package made for that build. `VERSION` and `BUILD` in
 `tools/asset-extract/make_data.py` name it.
 
+## Without a panel
+
+`slrusted.zip` also runs on a Linux computer or server (x86-64) by itself. It needs `curl`, `unzip` and Python. Unpack it
+into an empty folder, and there:
+
+```sh
+bash install.sh
+SERVER_PORT=7777 bash start.sh
+```
+
+The first command is needed once and after an update. It downloads the SCP:SL dedicated server from Steam, makes `data`
+and deletes the download again, in about three minutes. A `data` folder you already have can be put there before, and
+then nothing is downloaded. On Debian and Ubuntu it installs Python's `venv` when that is missing, which needs root.
+
+The server listens on all addresses of the computer. `quit` in its console stops it. To update, unpack the new
+`slrusted.zip` over the old files and run `install.sh` again. Settings, plugins and `data` stay.
+
 ## Releases on GitHub
 
 A release has `slrusted.zip` for game panels, `egg-slrusted.json`, and `slrusted-windows.zip` with only the server
