@@ -148,6 +148,7 @@ def _behaviours(ex, info: Behaviours, root_go) -> list[dict]:
                     "MapGeneration.Distributors.Scp079Generator": (
                         "_requiredPermission", "_deniedCooldownTime", "_doorToggleCooldownTime",
                         "_unlockCooldownTime", "_leverDelay"),
+                    "AlphaWarheadNukesitePanel": ("_leverCooldown",),
                     "AlphaWarheadActivationPanel": (
                         "_keycardColliderId", "_activatorColliderId", "_deniedCooldownDuration"),
                     "TeslaGate": ("sizeOfTrigger", "distanceToIdle", "windupTime", "cooldownTime", "InactiveTime", "sizeOfKiller"),
