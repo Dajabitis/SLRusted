@@ -1,5 +1,9 @@
 # Changelog
 
+## Versions are dates · unpublished, 2027-01-01
+
+- The version is the day of the release and its number on that day: `2027.1.1-1`, then `2027.1.1-2`. It is still a beta.
+
 ## License · unpublished, 2027-01-01
 
 - The server is under the GPL-3.0, with an exception that leaves plugins any license. The SLForge SDK, the plugin templates and the LabAPI bridge are under the MIT license.

@@ -63,7 +63,7 @@ def nightly() -> str:
 
 def release(version: str, note: str) -> str:
     if not VERSION.fullmatch(version):
-        sys.exit(f"{version!r} is not a version such as 0.1.0")
+        sys.exit(f"{version!r} is not a version such as 2027.1.1-1")
     if git("tag", "--list", f"v{version}"):
         sys.exit(f"v{version} has been released already")
     before = last_release("HEAD")

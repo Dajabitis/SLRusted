@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "tools/sl-bot", "tools/protocol-replay", "tools/oracle-normalize", "fuzz"]
 
 [workspace.package]
-version = "0.1.0-alpha.5"
+version = "2027.1.1-1"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false

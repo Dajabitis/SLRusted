@@ -47,6 +47,6 @@ body:
     attributes:
       label: Server version
       description: The line at the start of the console, with the letters and digits in brackets.
-      placeholder: slrusted 0.1.0-alpha.5 (ef3e4abb...)
+      placeholder: slrusted 2027.1.1-1 (ef3e4abb...)
     validations:
       required: true

@@ -57,7 +57,7 @@ reads `slrusted.zip.sha256` to see whether there is a newer version and whether 
 
 - **Nightly:** after every commit on `dev` that has passed `Check`, `nightly.yml` replaces the files of the
   prerelease `nightly`. Commits that change only `.md` files make no new one.
-- **With a number:** Actions, **Release**, **Run workflow**, then a version such as `0.1.0`. It checks and packages
+- **With a number:** Actions, **Release**, **Run workflow**, then the version in `VERSION`. It checks and packages
   the newest commit of `dev`, and only then makes the tag and the release. Its text is what is new in
   `CHANGELOG.md` since the last release, below the text you can add; the first release needs one. Afterwards the
   headings in `CHANGELOG.md` get the version in a commit on `dev`, so pull it.
