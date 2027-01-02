@@ -45,6 +45,7 @@ public static unsafe partial class GameIngress
         {
             byte[] scopes = new ReadOnlySpan<byte>(inputs.Scopes, (int)inputs.ScopeBytes).ToArray();
             var batch = ManagedPackageBatch.CaptureConfiguredForReload(scopes, typeof(Plugin));
+            UsePaths(InstallationScope.Read(scopes));
             var costs = new NativePluginCost();
             host = GameHost.WithNativeReads(gameToken, services, serviceBytes, costs.Record,
                 static (id, operation, error) => LogError($"plugin '{id}', {operation}", error),
@@ -83,6 +84,13 @@ public static unsafe partial class GameIngress
             LogError("start failed", failure);
             return (int)GameOwnerStatus.InternalError;
         }
+    }
+
+    /// <param name="scopes">The last is for this server's port. One before it is for all, next to it.</param>
+    private static void UsePaths(IReadOnlyList<InstallationScope> scopes)
+    {
+        InstallationScope own = scopes[^1];
+        Paths.Use(scopes.Count > 1 ? Path.GetDirectoryName(own.Plugins)! : own.Plugins, own.Configs, own.Data);
     }
 
     /// <summary>Hand every line printed from now on to the server's log.</summary>

@@ -167,10 +167,12 @@ internal static unsafe partial class Program
             if (System.Environment.GetEnvironmentVariable("SLFORGE_SETTINGS_ONLY") == "1")
             {
                 SettingsFileTests();
+                PathsTests();
                 Console.WriteLine($"PASS: {assertions} settings assertions");
                 return 0;
             }
             SettingsFileTests();
+            PathsTests();
             ActionHookTests();
             TypedOnlyEventContractTests();
             EventChannelCleanupTests();

@@ -47,6 +47,16 @@ internal static unsafe partial class Program
 
         """;
 
+    static void PathsTests()
+    {
+        Expect<InvalidOperationException>(() => _ = Paths.SLForge);
+        string root = Path.Combine(Path.GetTempPath(), "SLForge");
+        string configs = Path.Combine(root, "configs", "7777"), data = Path.Combine(root, "data", "7777");
+        Paths.Use(Path.Combine(root, "plugins"), configs, data);
+        Check(Paths.SLForge == root && Paths.Plugins == Path.Combine(root, "plugins"), "SLForge's folder is the one above");
+        Check(Paths.Configs == configs && Paths.Data == data, "the folders of this port");
+    }
+
     static void SettingsFileTests()
     {
         string directory = Path.Combine(Path.GetTempPath(), $"slforge-settings-{Guid.NewGuid():N}");

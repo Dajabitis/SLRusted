@@ -1,5 +1,9 @@
 # Changelog
 
+## SLForge's folders for plugins · unpublished, 2027-01-02
+
+- SLForge plugins can ask `Paths` for the folders of SLForge, the plugins, their settings and their data.
+
 ## Comments in the settings of SLForge plugins · unpublished, 2027-01-02
 
 - The settings of SLForge plugins are in `settings.jsonc` now, which is JSON with comments. What the plugin's author writes in `[Description]` stands above each option.

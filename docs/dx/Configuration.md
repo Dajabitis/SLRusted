@@ -110,6 +110,18 @@ activation). State not persisted by your plugin is lost.
 - Both are assigned by the host before `OnEnabled`. They can be null when a host
   does not provide storage; handle that where your plugin requires persistence.
 
+`Paths` has the folders that are not one plugin's own, for a plugin that manages others:
+
+| Path | Folder |
+|---|---|
+| `Paths.SLForge` | `SLForge`, with everything below |
+| `Paths.Plugins` | `SLForge/plugins`, with `global` and a folder for each port |
+| `Paths.Configs` | `SLForge/configs/<port>` |
+| `Paths.Data` | `SLForge/data/<port>` |
+
+If the owner has set `plugins` in `slforge.toml`, `Paths.Plugins` is that folder. Without a
+host that provides folders, each throws `InvalidOperationException`.
+
 The exact absolute path is host-defined (and varies with the server's storage
 root and instance). Log or inspect the host's plugin information when you need
 the concrete path; do not hard-code it in a plugin.
