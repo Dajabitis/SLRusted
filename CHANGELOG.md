@@ -1,5 +1,10 @@
 # Changelog
 
+## The data folder knows its version · unpublished, 2027-01-02
+
+- `data` has a version now. When an update needs more from the game, the server says so in one line at start, and **Reinstall** makes `data` anew by itself. Deleting the folder first is not needed any more.
+- Every folder from before this counts as old, so the next **Reinstall** makes it anew once.
+
 ## More of LabAPI · unpublished, 2027-01-02
 
 - LabAPI plugins can use far more of `Player`, `Server`, `Round`, `Map`, doors, elevators, generators, Tesla gates, cameras, lockers, items, waves and decontamination, place toys, and keep data per player.

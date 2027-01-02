@@ -33,16 +33,18 @@ release is also what `release` gets.
 ## Update
 
 Press **Reinstall**, or turn on `AUTO_UPDATE` and restart. `slrusted.toml`, `slforge.toml`, configs, plugins
-and maps stay. A `data` folder that is there stays too, also one you have uploaded yourself. It is made anew only
-when a file is missing or the package is for another build of the game.
+and maps stay. A `data` folder that is there stays too, also one you have uploaded yourself. **Reinstall** makes it anew
+only when a file is missing, the package is for another build of the game, or the package reads more from the game than
+the folder has. If that last one fails, the old folder stays.
 
-A newer package can read more from the game; the console or `install.log` says so. To get that, delete the `data`
-folder before the Reinstall.
+`data/world/version.json` holds the version of the folder. Keep it when you upload `data` yourself: without it the folder
+counts as an old one. The server warns at start when its `data` is too old.
 
 `AUTO_UPDATE` never keeps the server from starting:
 
 - When the repository cannot be reached, the installed version starts.
 - When a new version ends before "Server started", the next start goes back to the one before and waits for a newer one.
+- A version that reads more from the game is installed and runs with the old `data`. Press **Reinstall** to get the rest.
 - A version for another build of the game, or one that needs a file `data` does not have, is not installed; the console says to press **Reinstall**.
 
 A package supports one build of the game. When Steam already gives a newer one, the installation stops
@@ -64,7 +66,7 @@ and deletes the download again, in about three minutes. A `data` folder you alre
 then nothing is downloaded. On Debian and Ubuntu it installs Python's `venv` when that is missing, which needs root.
 
 The server listens on all addresses of the computer. `quit` in its console stops it. To update, unpack the new
-`slrusted.zip` over the old files and run `install.sh` again. Settings, plugins and `data` stay.
+`slrusted.zip` over the old files and run `install.sh` again. Settings and plugins stay, and `data` unless it is too old.
 
 ## Releases on GitHub
 

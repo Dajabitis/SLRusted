@@ -62,6 +62,7 @@ use sl_physics::dynamics::PhysicsExecutor;
 use sl_proto::{Schema, Templates};
 
 mod central_listing;
+mod data_version;
 mod log_style;
 mod monitor_telemetry;
 mod reports;
@@ -2189,6 +2190,8 @@ fn build_round(
     );
     match sl_game::chaoscar::arrival::Data::load(&config.world.data.join("world/chaoscar-arrival.json")) {
         Ok(data) => session.set_chaos_car_arrival(data),
+        // Older data lacks it, which the start of the server has said already.
+        Err(_) if data_version::outdated(&config.world.data).is_some() => {}
         Err(error) => log(format!("CI arrival motion unavailable ({error}): re-run tools/asset-extract/chaoscar_arrival.py")),
     }
     // The connector transforms the SCP-106 pocket exit finder (and SCP-330's black candy) use.
@@ -2837,6 +2840,9 @@ fn run(started: Instant) -> Result<Exit, Box<dyn Error>> {
             .as_deref()
             .unwrap_or("?")
     ));
+    if let Some(version) = data_version::outdated(&config.world.data) {
+        warn(data_version::advice(version));
+    }
 
     // The Central Server key that signs player tokens; nobody can authenticate without it. The
     // cached one is used at once; a fresh one is fetched in the background.

@@ -37,10 +37,10 @@ for _ in $(/usr/bin/seq 100); do [ -f .update/trial ] || exit 0; /usr/bin/sleep 
 
 # What the scripts read of the real one. `note` only makes it another file.
 MAKE_DATA = """BUILD = {build}
+DATA = {needs}
 WORLD = (
     {world}
 )
-# {note}
 """
 
 
@@ -65,9 +65,9 @@ class Egg(unittest.TestCase):
                     "SERVER_DIR": str(self.server), "SERVER_PORT": "7777"}
         self.env |= {variable["env_variable"]: variable["default_value"] for variable in egg["variables"]}
 
-    def package(self, name: str, to: Path, build: int = 27538155, world: tuple[str, ...] = ("items",), note: str = "",
+    def package(self, name: str, to: Path, build: int = 27538155, world: tuple[str, ...] = ("items",), needs: int = 2,
                 starts: bool = True, installer: str | None = None):
-        data = MAKE_DATA.format(build=build, world="".join(f'"{file}", ' for file in world), note=note)
+        data = MAKE_DATA.format(build=build, world="".join(f'"{file}", ' for file in world), needs=needs)
         files = {script: (HERE / script).read_text(encoding="utf-8") for script in SCRIPTS}
         files |= {"slrusted": SERVER.format(name=name, starts=int(starts)), "extract/make_data.py": data,
                   "extract/requirements.txt": "", "extract/schema-extract": "", "package/name": name,
@@ -86,8 +86,7 @@ class Egg(unittest.TestCase):
             (folder / "items.json").write_text("{}")
             (self.server / "data/schema").mkdir()
             (self.server / "data/schema/schema.json").write_text("{}")
-            stamp = hashlib.sha256(data.encode()).hexdigest()
-            (folder / ".made-from").write_text(f"build {build}\n{stamp}  -\n")
+            (folder / "version.json").write_text(json.dumps({"build": build, "data": 2}))
 
     def publish(self, name: str, channel: str = "latest/download", **options):
         archive = self.github / channel / "slrusted.zip"
@@ -215,14 +214,14 @@ class Egg(unittest.TestCase):
 
     def test_data_of_the_same_build_stays(self):
         self.publish("one")
-        self.assertNotIn("may read more", self.install())
-        self.publish("two", note="reads more")
+        self.assertNotIn("older version", self.install())
+        # The container of a running server cannot make data, so the update goes on without.
+        self.publish("two", needs=3)
         text = self.start(AUTO_UPDATE="1")
-        self.assertIn("may read more", text)
+        self.assertIn("The data folder is from an older version, press Reinstall", text)
         self.assertIn("running two", text)
-        # An older note of the data had no build.
-        stamp = self.server / "data/world/.made-from"
-        stamp.write_text(stamp.read_text().splitlines()[1] + "\n")
+        # Data from before it had a number.
+        (self.server / "data/world/version.json").unlink()
         self.publish("three")
         self.assertIn("running three", self.start(AUTO_UPDATE="1"))
 

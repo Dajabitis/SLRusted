@@ -15,7 +15,8 @@ MAKE_DATA = (HERE.parent / "asset-extract/make_data.py").read_text(encoding="utf
 BUILD = re.search(r"^BUILD = (\d+)$", MAKE_DATA, re.M)[1]
 STAYS = "The data folder is there and stays"
 MAKES = "Installing Python"
-MORE = "may read more from the game"
+VERSION = re.search(r"^DATA = (\d+)$", MAKE_DATA, re.M)[1]
+OLD = "is from an older version and is made anew"
 
 
 class Install(unittest.TestCase):
@@ -36,14 +37,14 @@ class Install(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         return path
 
-    def data(self, stamp: str | None) -> None:
+    def data(self, **notes: str) -> None:
         names = re.findall(r'"(\w+)"', re.search(r"^WORLD = \((.*?)\)", MAKE_DATA, re.M | re.S)[1])
         self.assertIn("mapgen", names)
         self.write(self.server / "data/schema/schema.json", "{}")
         for name in names:
             self.write(self.server / f"data/world/{name}.json", "{}")
-        if stamp is not None:
-            self.write(self.server / "data/world/.made-from", stamp)
+        for name, text in notes.items():
+            self.write(self.server / "data/world" / {"note": "version.json", "old": ".made-from"}[name], text)
 
     def install(self) -> str:
         done = subprocess.run(["bash", str(HERE / "install.sh")], cwd=self.server, text=True, timeout=60,
@@ -55,29 +56,42 @@ class Install(unittest.TestCase):
     def test_makes_data_when_there_is_none(self):
         self.assertIn(MAKES, self.install())
 
-    def test_keeps_data_of_the_same_build(self):
-        for stamp in (None, "0123abcd  -\n", f"build {BUILD}\n0123abcd  -\n"):
-            with self.subTest(stamp=stamp):
-                self.data(stamp)
-                log = self.install()
-                self.assertIn(STAYS, log)
-                self.assertIn(MORE, log)
-                self.assertNotIn(MAKES, log)
-
-    def test_says_nothing_more_when_the_extractors_are_the_same(self):
-        own = subprocess.run("cat extract/*.py extract/requirements.txt extract/schema-extract | sha256sum",
-                             shell=True, cwd=self.server, capture_output=True, text=True, check=True).stdout
-        self.data(f"build {BUILD}\n{own}")
+    def test_keeps_new_data(self):
+        self.data(note=f'{{"build": {BUILD}, "data": {VERSION}}}\n')
         log = self.install()
         self.assertIn(STAYS, log)
-        self.assertNotIn(MORE, log)
+        self.assertNotIn(MAKES, log)
+
+    def test_makes_older_data_anew_and_keeps_it_when_that_fails(self):
+        for notes in ({}, {"old": f"build {BUILD}\n0123abcd  -\n"}, {"note": f'{{"build": {BUILD}, "data": 1}}'}):
+            with self.subTest(notes=notes):
+                shutil.rmtree(self.server / "data", ignore_errors=True)
+                self.data(**notes)
+                log = self.install()
+                self.assertIn(OLD, log)
+                self.assertIn(MAKES, log)
+                self.assertIn("the old data stays", log)
+                self.assertTrue((self.server / ".ready").exists())
+                self.assertTrue((self.server / "data/world/mapgen.json").exists())
+
+    def test_an_update_does_not_make_data(self):
+        self.data()
+        self.write(self.server / ".update/trial", "")
+        log = self.install()
+        self.assertIn("press Reinstall", log)
+        self.assertNotIn(MAKES, log)
 
     def test_makes_data_of_another_build_anew(self):
-        self.data("build 1\n0123abcd  -\n")
-        self.assertIn(MAKES, self.install())
+        for notes in ({"old": "build 1\n0123abcd  -\n"}, {"note": f'{{"build": 1, "data": {VERSION}}}'}):
+            with self.subTest(notes=notes):
+                shutil.rmtree(self.server / "data", ignore_errors=True)
+                self.data(**notes)
+                log = self.install()
+                self.assertIn(MAKES, log)
+                self.assertFalse((self.server / ".ready").exists())
 
     def test_makes_data_anew_when_a_file_is_missing(self):
-        self.data(f"build {BUILD}\n")
+        self.data(note=f'{{"build": {BUILD}, "data": {VERSION}}}')
         (self.server / "data/world/mapgen.json").unlink()
         log = self.install()
         self.assertIn("data/world/mapgen.json is missing", log)

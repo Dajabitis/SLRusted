@@ -27,9 +27,6 @@ if [ -d AppData ]; then
     fi
 fi
 
-build=$(package_build .)
-extractors=$(data_version .)
-
 make_data() {
     say "Installing Python"
     export DEBIAN_FRONTEND=noninteractive
@@ -54,16 +51,23 @@ make_data() {
 
     say "Making the data folder"
     "$work/venv/bin/python" -I extract/make_data.py "$work/game" "$root/data" "$root/extract/schema-extract"
-    printf 'build %s\n%s\n' "$build" "$extractors" >"$stamp"
 }
 
-if data_fits .; then
-    say "The data folder is there and stays"
-    if ! grep -qxF "$extractors" "$stamp" 2>/dev/null; then
-        echo "This package may read more from the game. To get that, delete the data folder and press Reinstall."
-    fi
-else
+if ! data_fits .; then
     make_data
+elif data_is_new .; then
+    say "The data folder is there and stays"
+elif [ -f "$state/trial" ]; then
+    # update.sh is at work, where the game cannot be downloaded.
+    say "The data folder is from an older version, press Reinstall to make it anew"
+else
+    say "The data folder is from an older version and is made anew"
+    # Not in an "if": there, bash would go on after an error.
+    set +e
+    (set -e; make_data)
+    made=$?
+    set -e
+    [ "$made" = 0 ] || say "That failed, so the old data stays. Press Reinstall to try again"
 fi
 
 say "Installing SLForge"

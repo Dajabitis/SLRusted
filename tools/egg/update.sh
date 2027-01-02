@@ -72,7 +72,7 @@ else
         echo "$sum" >"$state/installed"
         echo "$channel" >"$state/channel"
         say "Updated"
-        grep '^This package may read more' "$state/log" || true
+        grep -o 'The data folder is from an older version, .*' "$state/log" || true
     else
         say "The update failed, going back"
         go_back

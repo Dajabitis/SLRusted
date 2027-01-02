@@ -23,6 +23,10 @@ from typing import NoReturn
 VERSION = "15.0.0-public-beta-2"
 BUILD = 27538155
 APP = 996560
+# Raise it when the extractors write something the server did not get before. Older data is then made
+# anew with the next Reinstall, and the server says so at start. `data_version.rs` has the same number.
+# 1 is all data from before there was a number.
+DATA = 2
 
 EXTRACT = Path(__file__).resolve().parent / "extract.py"
 ARRIVAL = EXTRACT.with_name("chaoscar_arrival.py")
@@ -62,6 +66,10 @@ def missing(data: Path) -> list[str]:
         except (OSError, ValueError):
             bad.append(name)
     return bad
+
+
+def note_version(data: Path) -> None:
+    (data / "world" / "version.json").write_text(json.dumps({"build": BUILD, "data": DATA}) + "\n", encoding="utf-8")
 
 
 def log(text: str, level: str = "INFO") -> None:
@@ -147,6 +155,7 @@ def main() -> int:
                  [sys.executable, "-I", str(ARRIVAL), str(content), str(new / "world" / "chaoscar-arrival.json")])
     if bad := missing(new):
         fail(f"The game's data is not complete, missing: {', '.join(bad)}")
+    note_version(new)
     replace(new, data)
     size = sum(file.stat().st_size for name in ("schema", "world") for file in (data / name).rglob("*") if file.is_file())
     log(f"Done in {time.monotonic() - started:.0f} s, {size / 1024 / 1024:.0f} MB in {data}")

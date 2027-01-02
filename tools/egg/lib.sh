@@ -44,18 +44,20 @@ download() {
     return 1
 }
 
-# The note in the data folder of what made it: the build of the game, and data_version.
-stamp=data/world/.made-from
+# The notes in the data folder of what made it. Packages before the first wrote the second.
+version=data/world/version.json
+old_note=data/world/.made-from
+
+# noted <build or data>: what the data folder says about itself, or nothing.
+noted() {
+    sed -n "s/.*\"$1\": *\([0-9]*\).*/\1/p" "$version" 2>/dev/null || true
+}
 
 # These take the folder of a package.
 
-# What the data is read with.
-data_version() {
-    (cd "$1" && cat extract/*.py extract/requirements.txt extract/schema-extract | sha256sum)
-}
-
-# The build of the game it supports.
+# The build of the game it supports, and the version of the data it makes.
 package_build() { sed -n 's/^BUILD = //p' "$1/extract/make_data.py"; }
+package_data() { sed -n 's/^DATA = //p' "$1/extract/make_data.py"; }
 
 # Every file that its make_data.py makes is there.
 data_complete() {
@@ -66,10 +68,19 @@ data_complete() {
     done
 }
 
-# Data of the supported build stays, also when it was uploaded or an older package made it. Without a
+# The server runs with data of the supported build, also when an older package made it. Without a
 # note of its build, that is the one all packages supported before it was noted.
 data_fits() {
-    local noted
-    noted=$(sed -n 's/^build //p' "$stamp" 2>/dev/null) || true
-    data_complete "$1" && [ "${noted:-27538155}" = "$(package_build "$1")" ]
+    local build
+    build=$(noted build)
+    [ -n "$build" ] || build=$(sed -n 's/^build //p' "$old_note" 2>/dev/null) || true
+    data_complete "$1" && [ "${build:-27538155}" = "$(package_build "$1")" ]
+}
+
+# It also has everything the package can use.
+data_is_new() {
+    local data wanted
+    data=$(noted data)
+    wanted=$(package_data "$1")
+    [ "${data:-1}" -ge "${wanted:-1}" ]
 }

@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import json
 import sys
 import tempfile
 import unittest
@@ -63,6 +64,12 @@ class MakeData(unittest.TestCase):
         (self.root / "world/items.json").write_text('{"a": ')
         (self.root / "world/roles.json").unlink()
         self.assertEqual(make_data.missing(self.root), ["world/items.json", "world/roles.json"])
+
+    def test_notes_the_version(self):
+        write(self.root, "{}")
+        make_data.note_version(self.root)
+        noted = json.loads((self.root / "world/version.json").read_text())
+        self.assertEqual(noted, {"build": make_data.BUILD, "data": make_data.DATA})
 
     def test_replaces_the_data_and_keeps_the_cache(self):
         data, new = self.root / "data", self.root / "data.new"
