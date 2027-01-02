@@ -28,12 +28,12 @@ internal static unsafe partial class Program
         # This is a comment
         # in two lines
         test: 123
-        text: 'Połączono "z" // {0}'
+        text: Połączono "z" // {0}
         # Renamed
         other: null
         roles:
-          # Its name
-          - name: vip
+          - # Its name
+            name: vip
         by_name:
           Test:
             # Its name
@@ -43,9 +43,11 @@ internal static unsafe partial class Program
         odd:
           - '5'
           - 'yes'
-          - 'it''s: #1'
-          - "two\nlines"
-          - '😀 a'
+          - "it's: #1"
+          - |-
+            two
+            lines
+          - "\U0001F600 a"
           - ' b '
 
         """;
@@ -90,12 +92,19 @@ internal static unsafe partial class Program
             SettingsFile.Write(directory, loaded);
             Check(File.ReadAllText(file) == WrittenSettings, "and is written the same again");
 
+            loaded.Odd = [" a\nb", "a \n b", "a\n", "a\n\n", "\n", "a\r\nb", "a\tb", "# a", "a # b", "a: b", "- a", "[a]", "{0}", "@a", "%a", "*a", "&a", "!a",
+                "|", ">", "`a`", "'", "\"", "\\", "1e3", ".5", "+1", "0x1F", "1,5", "NaN", "Null", "ON", "---", "...", "?", ",", "\u2028", "\u0001", "2027-01-02"];
+            SettingsFile.Write(directory, loaded);
+            List<string> read = Load().Odd;
+            Check(read.SequenceEqual(loaded.Odd), $"any text comes back: {string.Join(" | ", loaded.Odd.Zip(read).Where(one => one.First != one.Second))}");
+
             loaded = From("# mine\ntest: 5 # five\ntext: 007\nother: +08\nday: 2\nroles: [{name: a}, {name: b}]\n");
             Check(loaded is { Test: 5, Text: "007", Number: 8, Day: DayOfWeek.Tuesday } && loaded.Roles[1].Name == "b", "text and numbers go by the class");
             Check(loaded.Odd.Count == new Settings().Odd.Count, "what is missing keeps its default");
             Check(From("# nothing\n").Test == 123 && From("text:\n").Text == "", "an empty file, and an empty text");
 
             Refused("day: Monday\ntest: many\n", "line 2: 'many' does not fit test");
+            Refused("test: 1,5\n", "line 1: '1,5' does not fit test");
             Refused("roles:\n  - name: a\n    name: b\n", "line 3: name is there twice");
             Refused("test: 1\n  text: a\n", "line 2: ");
             Refused("text: &a b\nodd: [*a]\n", "line 2: aliases");

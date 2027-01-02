@@ -1,29 +1,21 @@
 using System.ComponentModel;
 using System.Globalization;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
-using System.Text.RegularExpressions;
 using YamlDotNet.Core;
 using YamlDotNet.Core.Events;
 
 namespace SLForge.SDK.Plugin;
 
 /// <summary>Turns YAML into what the serializer reads, and back with each <see cref="DescriptionAttribute"/> as a comment.</summary>
-internal static partial class SettingsYaml
+internal static class SettingsYaml
 {
-    private const string Indent = "  ";
     /// <summary>As deep as the serializer goes.</summary>
     private const int Deepest = 64;
 
-    /// <summary>Text that means the same with and without quotes.</summary>
-    [GeneratedRegex(@"^[\p{L}_](?:[\p{L}\p{N}_./-]|[ ](?=[\p{L}\p{N}_./-]))*\z")]
-    private static partial Regex Plain();
-    /// <summary>What readers of YAML, also older ones, take for something else than text.</summary>
-    [GeneratedRegex(@"^(?:null|true|false|yes|no|on|off|y|n)\z", RegexOptions.IgnoreCase)]
-    private static partial Regex Word();
-    [GeneratedRegex(@"^(?<sign>[-+]?)(?<whole>[0-9]*)(?:\.(?<part>[0-9]*))?(?<power>[eE][-+]?[0-9]+)?\z")]
-    private static partial Regex Number();
+    /// <summary>What YAML, also in older versions, takes for something else than text.</summary>
+    private static readonly HashSet<string> Words = new(StringComparer.OrdinalIgnoreCase)
+        { "", "~", "null", "true", "false", "yes", "no", "on", "off", "y", "n" };
 
     private static JsonTypeInfo? About(Type? type, JsonSerializerOptions options) =>
         type is null ? null : options.GetTypeInfo(Nullable.GetUnderlyingType(type) ?? type);
@@ -35,65 +27,64 @@ internal static partial class SettingsYaml
 
     internal static string Text(object value, JsonSerializerOptions options)
     {
-        StringBuilder text = new();
-        JsonElement whole = JsonSerializer.SerializeToElement(value, value.GetType(), options);
-        WriteLines(text, whole, About(value.GetType(), options), options, "");
+        using StringWriter text = new() { NewLine = "\n" };
+        Emitter yaml = new(text, EmitterSettings.Default.WithIndentedSequences());
+        yaml.Emit(new StreamStart());
+        yaml.Emit(new DocumentStart(null, null, isImplicit: true));
+        Write(yaml, JsonSerializer.SerializeToElement(value, value.GetType(), options), About(value.GetType(), options), options);
+        yaml.Emit(new DocumentEnd(isImplicit: true));
+        yaml.Emit(new StreamEnd());
         return text.ToString();
     }
 
-    /// <summary>A mapping or a list with each entry on lines of its own.</summary>
-    /// <param name="first">What stands before the first entry, after its comment, instead of the indent.</param>
-    private static void WriteLines(StringBuilder text, JsonElement element, JsonTypeInfo? about, JsonSerializerOptions options,
-        string indent, string? first = null)
+    private static void Write(Emitter yaml, JsonElement element, JsonTypeInfo? about, JsonSerializerOptions options)
     {
-        if (!HasLines(element))
+        switch (element.ValueKind)
         {
-            text.Append(first ?? indent).Append(Scalar(element, options)).Append('\n');
-            return;
-        }
-        if (element.ValueKind == JsonValueKind.Array)
-        {
-            foreach (JsonElement item in element.EnumerateArray())
-            {
-                WriteLines(text, item, About(about?.ElementType, options), options, indent + Indent, $"{first ?? indent}- ");
-                first = null;
-            }
-            return;
-        }
-        foreach (JsonProperty property in element.EnumerateObject())
-        {
-            JsonPropertyInfo? known = Property(about, property.Name);
-            if (known?.AttributeProvider?.GetCustomAttributes(typeof(DescriptionAttribute), true) is [DescriptionAttribute description, ..])
-                foreach (string line in description.Description.ReplaceLineEndings("\n").Split('\n'))
-                    // Above the dash of a list, which is as far in as the dash.
-                    text.Append(first is null ? indent : indent[..^Indent.Length]).Append($"# {line}".TrimEnd()).Append('\n');
-            text.Append(first ?? indent).Append(Quoted(property.Name, options)).Append(':');
-            first = null;
-            if (HasLines(property.Value))
-            {
-                text.Append('\n');
-                WriteLines(text, property.Value, About(known?.PropertyType ?? about?.ElementType, options), options, indent + Indent);
-            }
-            else
-                text.Append(' ').Append(Scalar(property.Value, options)).Append('\n');
+            case JsonValueKind.Object:
+                yaml.Emit(new MappingStart());
+                foreach (JsonProperty property in element.EnumerateObject())
+                {
+                    JsonPropertyInfo? known = Property(about, property.Name);
+                    WriteComment(yaml, known);
+                    WriteText(yaml, property.Name);
+                    Write(yaml, property.Value, About(known?.PropertyType ?? about?.ElementType, options), options);
+                }
+                yaml.Emit(new MappingEnd());
+                break;
+            case JsonValueKind.Array:
+                yaml.Emit(new SequenceStart(null, null, isImplicit: true, element.GetArrayLength() == 0 ? SequenceStyle.Flow : SequenceStyle.Block));
+                foreach (JsonElement item in element.EnumerateArray())
+                    Write(yaml, item, About(about?.ElementType, options), options);
+                yaml.Emit(new SequenceEnd());
+                break;
+            case JsonValueKind.String:
+                WriteText(yaml, element.GetString()!);
+                break;
+            default:
+                yaml.Emit(new Scalar(element.GetRawText()));
+                break;
         }
     }
 
-    private static bool HasLines(JsonElement element) => element.ValueKind switch
+    private static void WriteComment(Emitter yaml, JsonPropertyInfo? about)
     {
-        JsonValueKind.Object => element.EnumerateObject().Any(),
-        JsonValueKind.Array => element.GetArrayLength() > 0,
-        _ => false,
-    };
+        if (about?.AttributeProvider?.GetCustomAttributes(typeof(DescriptionAttribute), true) is [DescriptionAttribute description, ..])
+            foreach (string line in description.Description.ReplaceLineEndings("\n").Split('\n'))
+                yaml.Emit(new Comment(line, isInline: false));
+    }
 
-    private static string Scalar(JsonElement element, JsonSerializerOptions options) =>
-        element.ValueKind == JsonValueKind.String ? Quoted(element.GetString()!, options) : element.GetRawText();
-
-    private static string Quoted(string text, JsonSerializerOptions options) =>
-        Plain().IsMatch(text) && !Word().IsMatch(text) ? text
-            // In double quotes YAML knows all that JSON does.
-            : text.Any(char.IsControl) || text.Contains('\u2028') || text.Contains('\u2029') ? JsonSerializer.Serialize(text, options)
-            : $"'{text.Replace("'", "''")}'";
+    /// <summary>In quotes where it would be read as something else. The emitter adds those that the text itself needs.</summary>
+    private static void WriteText(Emitter yaml, string text)
+    {
+        bool isMistakable = Words.Contains(text) || char.IsDigit(text[0]) || text[0] is '+' or '-' or '.';
+        ScalarStyle style = isMistakable ? ScalarStyle.SingleQuoted
+            // A block of lines would lose it.
+            : text.Contains('\r') ? ScalarStyle.DoubleQuoted
+            : text.Contains('\n') ? ScalarStyle.Literal
+            : ScalarStyle.Any;
+        yaml.Emit(new Scalar(null, null, text, style, true, true));
+    }
 
     // Reading.
 
@@ -197,12 +188,12 @@ internal static partial class SettingsYaml
             writer.WriteStringValue(text);
         else if (text is "true" or "True" or "TRUE" or "false" or "False" or "FALSE")
             writer.WriteBooleanValue(text[0] is 't' or 'T');
-        else if (Number().Match(text) is { Success: true } number && (number.Groups["whole"].Length > 0 || number.Groups["part"].Length > 0))
-        {
-            string whole = number.Groups["whole"].Value.TrimStart('0'), part = number.Groups["part"].Value;
-            writer.WriteRawValue(string.Create(CultureInfo.InvariantCulture,
-                $"{(number.Groups["sign"].Value == "-" ? "-" : "")}{(whole.Length > 0 ? whole : "0")}{(part.Length > 0 ? $".{part}" : "")}{number.Groups["power"].Value}"));
-        }
+        else if (long.TryParse(text, CultureInfo.InvariantCulture, out long whole))
+            writer.WriteNumberValue(whole);
+        else if (ulong.TryParse(text, CultureInfo.InvariantCulture, out ulong large))
+            writer.WriteNumberValue(large);
+        else if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double number) && double.IsFinite(number))
+            writer.WriteNumberValue(number);
         else
             writer.WriteStringValue(text);
     }
