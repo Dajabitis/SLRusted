@@ -340,6 +340,13 @@ public class SpeakerToy : AdminToy
     public float Volume { get => Value("Volume", 1f); set => Set("Volume", value); }
     public float MinDistance { get => Value("MinDistance", 1f); set => Set("MinDistance", value); }
     public float MaxDistance { get => Value("MaxDistance", 15f); set => Set("MaxDistance", value); }
+
+    /// <summary>Nothing is heard.</summary>
+    [NotYet]
+    public void Play(float[] samples, bool queue = true, bool loop = false) { }
+    public void Stop() => Stop(ControllerId);
+    /// <summary>There is never anything to stop.</summary>
+    public static void Stop(byte controllerId) { }
 }
 
 public class CapybaraToy : AdminToy

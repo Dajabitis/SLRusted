@@ -22,7 +22,34 @@ internal static class Aims
     /// <summary>Changes with every map.</summary>
     private static int _map;
 
-    public static void Follow() => Physics.ObjectOf = Of;
+    public static void Follow()
+    {
+        Physics.ObjectOf = Of;
+        Physics.TouchesCapsule = (start, end, radius, layers, triggers) => ServerTurn.IsOpen && GameWorld.Ask<bool>(new
+        {
+            Op = "check_capsule", Start = GameWorld.Numbers(start), End = GameWorld.Numbers(end), Radius = radius,
+            Layers = unchecked((uint)layers), Triggers = triggers,
+        });
+        LayerMask.Find = name => ServerTurn.IsOpen ? GameWorld.Ask<int?>(new { Op = "layer", Name = name }) : null;
+        BaseLocker.PickupsOf = netId => Pickup.At(netId) is { } pickup ? [pickup.Base] : [];
+        UnityEngine.Object.OfServer = OfServer;
+    }
+
+    /// <summary>The objects of a type. Nobody is asked for those of another.</summary>
+    private static IEnumerable<Component> OfServer(Type type)
+    {
+        return [
+            .. All(() => Player.List.Select(player => player.ReferenceHub)),
+            .. All(() => Room.List.Select(room => room.Base)),
+            .. All(() => Door.List.Select(door => door.Base)),
+            .. All(() => Pickup.List.Select(pickup => pickup.Base)),
+            .. All(() => Generator.List.Select(generator => generator.Base)),
+            .. All(() => Locker.List.Select(locker => locker.Base)),
+        ];
+
+        IEnumerable<Component> All<T>(Func<IEnumerable<T>> list) where T : Component =>
+            type.IsAssignableFrom(typeof(T)) || typeof(T).IsAssignableFrom(type) ? list() : [];
+    }
 
     /// <summary>With every new map: its objects have the numbers of others.</summary>
     public static void ForgetAll()

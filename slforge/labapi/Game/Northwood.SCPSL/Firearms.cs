@@ -77,7 +77,20 @@ namespace InventorySystem.Items.Firearms.Modules
         public virtual void ServerProcessCmd(Mirror.NetworkReader reader) { }
     }
 
-    public class MagazineModule : ModuleBase
+    public interface IAmmoContainerModule
+    {
+        int AmmoStored { get; }
+        int AmmoMax { get; }
+        int GetAmmoStoredForSerial(ushort serial);
+    }
+
+    public interface IPrimaryAmmoContainerModule : IAmmoContainerModule
+    {
+        ItemType AmmoType { get; }
+        void ServerModifyAmmo(int amount);
+    }
+
+    public class MagazineModule : ModuleBase, IPrimaryAmmoContainerModule
     {
         internal MagazineModule(Firearm firearm) : base(firearm) { }
         public ItemType AmmoType => (ItemType?)(int?)Firearm.Read().Details.AmmoType ?? ItemType.None;
@@ -87,6 +100,25 @@ namespace InventorySystem.Items.Firearms.Modules
 
         public void ServerModifyAmmo(int amt) =>
             Firearm.Do(gun => gun.TrySetStoredAmmo(Math.Max(0, Firearm.Read().State.MagazineAmmo + amt)));
+
+        /// <summary>False for one that nobody carries.</summary>
+        public static bool GetMagazineInserted(ushort serial) => Carried(serial)?.Read().Details.HasMagazine == true;
+        /// <summary>0 for one that nobody carries.</summary>
+        public int GetAmmoStoredForSerial(ushort serial) => Carried(serial)?.Read().State.MagazineAmmo ?? 0;
+
+        /// <summary>Only for a firearm that somebody carries.</summary>
+        public void ServerSetInstanceAmmo(ushort serial, int amount)
+        {
+            Firearm gun = Carried(serial) ?? throw new NotSupportedException($"Nobody carries a firearm with the serial {serial}");
+            gun.Do(known => known.TrySetStoredAmmo(Math.Max(0, amount)));
+        }
+
+        private static Firearm? Carried(ushort serial) => !ServerTurn.IsOpen ? null : ReferenceHub.Everyone()
+            .Where(hub => hub.Player.Exists && hub.Player.Inventory.TryGetItem(serial, out _))
+            .Select(hub => ItemBase.Of(hub.Player, hub.Player.Inventory.Snapshots
+                .Where(item => item.Serial == serial).Select(item => (ItemType)item.ItemTypeId).FirstOrDefault(ItemType.None), serial) as Firearm)
+            .FirstOrDefault();
+
         public void ServerInsertEmptyMagazine() => Firearm.Do(gun => gun.TrySetMagazine(true));
         /// <summary>Its rounds go back to the player.</summary>
         public void ServerRemoveMagazine() => Firearm.Do(gun => gun.TrySetMagazine(false));

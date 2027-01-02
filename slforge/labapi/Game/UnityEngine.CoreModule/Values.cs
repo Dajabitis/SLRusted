@@ -259,6 +259,37 @@ public partial struct Color(float r, float g, float b, float a) : IEquatable<Col
     public static Color grey => gray;
     public static Color clear => default;
 
+    public static Color Lerp(Color a, Color b, float t)
+    {
+        t = Mathf.Clamp01(t);
+        return new(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t);
+    }
+
+    /// <summary>All from 0 to 1.</summary>
+    public static Color HSVToRGB(float H, float S, float V)
+    {
+        float turn = H * 6;
+        float Part(int shift)
+        {
+            float at = (shift + turn) % 6;
+            return V - V * S * Mathf.Clamp01(Mathf.Min(at, 4 - at));
+        }
+        return new(Part(5), Part(3), Part(1));
+    }
+
+    public static void RGBToHSV(Color rgbColor, out float H, out float S, out float V)
+    {
+        var (r, g, b) = (rgbColor.r, rgbColor.g, rgbColor.b);
+        V = Mathf.Max(r, Mathf.Max(g, b));
+        float range = V - Mathf.Min(r, Mathf.Min(g, b));
+        (H, S) = (0, V == 0 ? 0 : range / V);
+        if (range == 0)
+            return;
+        H = (V == r ? (g - b) / range : V == g ? 2 + (b - r) / range : 4 + (r - g) / range) / 6;
+        if (H < 0)
+            H++;
+    }
+
     // Unity calls colors equal when they are nearly so.
     public static bool operator ==(Color lhs, Color rhs)
     {
@@ -274,6 +305,49 @@ public partial struct Color(float r, float g, float b, float a) : IEquatable<Col
 public struct Color32(byte r, byte g, byte b, byte a)
 {
     public byte r = r, g = g, b = b, a = a;
+}
+
+public static class ColorUtility
+{
+    private static readonly Dictionary<string, uint> Names = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["red"] = 0xff0000, ["cyan"] = 0x00ffff, ["blue"] = 0x0000ff, ["darkblue"] = 0x0000a0, ["lightblue"] = 0xadd8e6,
+        ["purple"] = 0x800080, ["yellow"] = 0xffff00, ["lime"] = 0x00ff00, ["fuchsia"] = 0xff00ff, ["white"] = 0xffffff,
+        ["silver"] = 0xc0c0c0, ["grey"] = 0x808080, ["black"] = 0x000000, ["orange"] = 0xffa500, ["brown"] = 0xa52a2a,
+        ["maroon"] = 0x800000, ["green"] = 0x008000, ["olive"] = 0x808000, ["navy"] = 0x000080, ["teal"] = 0x008080,
+        ["aqua"] = 0x00ffff, ["magenta"] = 0xff00ff,
+    };
+
+    /// <summary><c>#RGB</c>, <c>#RGBA</c>, <c>#RRGGBB</c>, <c>#RRGGBBAA</c> or one of the names.</summary>
+    public static bool TryParseHtmlString(string? htmlString, out Color color)
+    {
+        color = Color.white;
+        if (string.IsNullOrEmpty(htmlString))
+            return false;
+        if (!htmlString.StartsWith('#'))
+        {
+            if (!Names.TryGetValue(htmlString, out uint known))
+                return false;
+            color = Of(known << 8 | 0xff);
+            return true;
+        }
+        string digits = htmlString[1..];
+        if (digits.Length is 3 or 4)
+            digits = string.Concat(digits.Select(digit => new string(digit, 2)));
+        if (digits.Length == 6)
+            digits += "ff";
+        if (digits.Length != 8 || !uint.TryParse(digits, System.Globalization.NumberStyles.AllowHexSpecifier, null, out uint value))
+            return false;
+        color = Of(value);
+        return true;
+    }
+
+    public static string ToHtmlStringRGB(Color color) => ToHtmlStringRGBA(color)[..6];
+    public static string ToHtmlStringRGBA(Color color) => $"{Byte(color.r):X2}{Byte(color.g):X2}{Byte(color.b):X2}{Byte(color.a):X2}";
+
+    private static byte Byte(float part) => (byte)Mathf.RoundToInt(Mathf.Clamp01(part) * 255);
+    private static Color Of(uint value) =>
+        new((value >> 24) / 255f, (value >> 16 & 0xff) / 255f, (value >> 8 & 0xff) / 255f, (value & 0xff) / 255f);
 }
 
 public static class Mathf
@@ -333,6 +407,20 @@ public struct LayerMask
     public int value { get; set; }
     public static implicit operator int(LayerMask mask) => mask.value;
     public static implicit operator LayerMask(int intVal) => new() { value = intVal };
+
+    /// <summary>Asks the server, which has the names from the game.</summary>
+    internal static Func<string, int?> Find = _ => null;
+    private static readonly Dictionary<string, int> Known = [];
+
+    /// <summary>-1 when there is no such layer, or while the server cannot be asked.</summary>
+    public static int NameToLayer(string layerName)
+    {
+        if (!Known.TryGetValue(layerName, out int layer) && Find(layerName) is { } found)
+            Known[layerName] = layer = found;
+        else if (!Known.ContainsKey(layerName))
+            layer = -1;
+        return layer;
+    }
 }
 
 public static class Random

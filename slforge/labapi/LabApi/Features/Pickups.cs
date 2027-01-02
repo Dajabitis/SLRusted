@@ -33,14 +33,14 @@ public class Pickup
     internal Pickup(ItemType type, Vector3 position, Quaternion rotation = default)
     {
         (Type, _position, _rotation) = (type, position, rotation);
-        Base.Real = new PickupPlace(this);
+        (Base.Real, Base.Show) = (new PickupPlace(this), Spawn);
     }
 
     /// <summary>One the server tells about.</summary>
     internal Pickup(ItemType type, ushort serial, Vector3 position, ItemPickupBase pickup) : this(type, position)
     {
         (_serial, Base) = (serial, pickup);
-        Base.Real = new PickupPlace(this);
+        (Base.Real, Base.Show) = (new PickupPlace(this), Spawn);
         Base.Info = new(type, 0, serial);
         Base.PhysicsModule ??= new PickupStandardPhysics(Base, Rigidbody!);
         Base.InfoChanged = info =>
@@ -87,6 +87,8 @@ public class Pickup
         ItemType.SCP244a or ItemType.SCP244b => new Scp244DeployablePickup(),
         _ => new ItemPickupBase(),
     };
+
+    public static Pickup? Get(ItemPickupBase? itemPickupBase) => (itemPickupBase?.Real as PickupPlace)?.Pickup;
 
     /// <summary>With everything that <see cref="Base"/> tells. Null when there is no such pickup.</summary>
     internal static Pickup? At(uint netId)

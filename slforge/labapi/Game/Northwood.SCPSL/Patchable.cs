@@ -495,6 +495,23 @@ namespace InventorySystem
 
     public static class InventoryExtensions
     {
+        /// <summary>A frame late, and without the pickup it came from.</summary>
+        public static event Action<ReferenceHub, ItemBase, ItemPickupBase?>? OnItemAdded;
+        /// <summary>A frame late, and without the pickup it became.</summary>
+        public static event Action<ReferenceHub, ItemBase, ItemPickupBase?>? OnItemRemoved;
+
+        internal static bool IsHeard => OnItemAdded is not null || OnItemRemoved is not null;
+        internal static void TellAdded(ReferenceHub hub, ItemBase item) => Tell(OnItemAdded, hub, item);
+        internal static void TellRemoved(ReferenceHub hub, ItemBase item) => Tell(OnItemRemoved, hub, item);
+        internal static void Forget() => (OnItemAdded, OnItemRemoved) = (null, null);
+
+        private static void Tell(Action<ReferenceHub, ItemBase, ItemPickupBase?>? to, ReferenceHub hub, ItemBase item)
+        {
+            foreach (var handler in Delegate.EnumerateInvocationList(to))
+                try { handler(hub, item, null); }
+                catch (Exception e) { UnityEngine.Debug.LogException(e); }
+        }
+
         [ServerCalls, MethodImpl(ServerCall.Kept)]
         public static List<Items.Firearms.Ammo.AmmoPickup> ServerDropAmmo(this Inventory inv, ItemType ammoType, ushort amount, bool checkMinimals = false) => ServerCall.Is("Player.DropAmmo of LabAPI") ? [] : [];
     }

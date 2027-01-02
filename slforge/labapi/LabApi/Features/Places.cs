@@ -43,6 +43,7 @@ internal sealed class CameraPlace(Player player) : IPlace
 
 internal sealed class PickupPlace(Pickup pickup) : IPlace
 {
+    public Pickup Pickup => pickup;
     public uint Id => pickup.Base.netId;
     public string Name => $"{pickup.Type}(Clone)";
     public bool Exists => !pickup.IsDestroyed;

@@ -137,7 +137,12 @@ Some of what is asked differs from the game:
 - `ObjectiveEvents`: `Player` cannot be changed.
 
 Not yet: the other events, such as those of SCP-914's single items and SCP-127, a firearm's other modules, the Server-specific tab.
-`NetworkServer.OnErrorEvent` can be subscribed to but never comes, which the console says at start.
+These load but do nothing, which the console says at start: `NetworkServer.OnErrorEvent`, `SpeakerToy.Play`, and
+`ToBeSpawned`, `SpawnOnFirstChamberOpening` and `Spawnpoint` of the game's `LockerChamber`.
+
+`InventoryExtensions.OnItemAdded` and `OnItemRemoved` come a frame late and without the pickup. What a plugin writes to
+`ReserveAmmo` reaches the server with `SendAmmoNextFrame`; more than the player can carry is refused.
+`MagazineModule.ServerSetInstanceAmmo` only works for a firearm that somebody carries.
 
 The weight of a pickup changes how long picking it up takes, not how it falls. The server always makes an
 attachment code valid. In events that hold an action, a firearm shows its state of the last frame.
@@ -158,6 +163,8 @@ In events that hold an action, `AddItem` returns null because the item only come
 - Objects have parents, children, `SetActive`, `Destroy` and `GetComponent` in all its forms.
 - `GameObject` and `transform` of a player, pickup, door or room follow the real one. A player and a pickup can
   be moved that way; a door and a room cannot. What a plugin adds to a player goes when they leave.
+- `Object.FindObjectsOfType` finds what plugins have made, and the players, rooms, doors, pickups, generators and lockers.
+- `Physics.Linecast` meets what `Raycast` does. `Physics.CheckCapsule` only meets the map.
 - A reload destroys everything that plugins have made.
 
 Players see nothing of an object that a plugin makes. Nothing collides, so `OnTriggerEnter` and the like never

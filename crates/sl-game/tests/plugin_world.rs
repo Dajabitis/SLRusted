@@ -15,6 +15,8 @@ use sl_game::waypoints::Waypoints;
 use sl_mapgen::{MapGenData, MapGenerator};
 use sl_net::world::World;
 use sl_net::{MirrorServer, ServerConfig};
+use sl_physics::math::Affine;
+use sl_physics::{Layers, PhysicsWorld, Shape};
 
 struct Game {
     session: Session,
@@ -227,4 +229,60 @@ fn the_lobby_and_the_waves_are_changed() {
     assert_eq!(game.ask(json!({ "op": "waves" }))[1]["paused"], true);
     let fifth = json!({ "op": "set_wave", "wave": 4, "field": "tokens", "value": 1 });
     assert!(game.try_ask(None, fifth).is_err());
+}
+
+#[test]
+fn a_capsule_meets_solids_triggers_and_layers_as_asked() {
+    let Some(mut game) = Game::new() else { return };
+    let capsule = |start: [f32; 3], end: [f32; 3], layers: u32, triggers: bool| {
+        json!({ "op": "check_capsule", "start": start, "end": end, "radius": 0.5,
+            "layers": layers, "triggers": triggers })
+    };
+    let nowhere = capsule([0.0; 3], [0.0; 3], u32::MAX, true);
+    assert!(game.try_ask(None, nowhere).is_err(), "no physics yet");
+
+    let at = |x: f32| Affine::translation([x, 0.0, 0.0]);
+    let physics = PhysicsWorld::new(
+        Layers {
+            names: vec!["Default".into(), "Door".into()],
+            collision_matrix: vec![3; 2],
+        },
+        vec![],
+        vec![
+            (Shape::Box, at(0.0), 1, false, 0, 0),
+            (Shape::Box, at(20.0), 0, true, 0, 0),
+        ],
+    );
+    game.session.set_physics(physics, &game.world);
+
+    assert_eq!(game.ask(json!({ "op": "layer", "name": "Door" })), 1);
+    assert!(
+        game.ask(json!({ "op": "layer", "name": "Nothing" }))
+            .is_null()
+    );
+
+    // Past the solid cube, with neither end in it.
+    let (left, right) = ([-5.0, 0.0, 0.0], [5.0, 0.0, 0.0]);
+    assert_eq!(game.ask(capsule(left, right, 2, false)), true);
+    assert_eq!(game.ask(capsule(left, right, 1, false)), false, "the layer");
+    let (below, above) = ([0.0, -0.1, 0.0], [0.0, 0.1, 0.0]);
+    assert_eq!(game.ask(capsule(below, above, 2, false)), true, "inside");
+    assert_eq!(game.ask(capsule(right, right, 2, false)), false, "a sphere");
+    let (over, far) = ([-5.0, 1.6, 0.0], [5.0, 1.6, 0.0]);
+    assert_eq!(game.ask(capsule(over, far, 2, false)), false, "above it");
+
+    let (near, past) = ([15.0, 0.0, 0.0], [25.0, 0.0, 0.0]);
+    assert_eq!(game.ask(capsule(near, past, 1, true)), true, "a trigger");
+    assert_eq!(game.ask(capsule(near, past, 1, false)), false);
+
+    let mut wrong = capsule(left, right, 2, false);
+    wrong["radius"] = json!(-1.0);
+    assert!(game.try_ask(None, wrong).is_err());
+}
+
+#[test]
+fn a_room_that_is_not_there_has_no_bounds() {
+    let Some(mut game) = Game::new() else { return };
+    let bounds = game.ask(json!({ "op": "room_bounds", "room": 100_000 }));
+    assert!(bounds.is_null());
 }

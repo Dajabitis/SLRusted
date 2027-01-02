@@ -49,6 +49,7 @@ public class PlayerRoleBase : MonoBehaviour
         RoleTypeId.Scp3114 => new PlayableScps.Scp3114.Scp3114Role(hub),
         _ when role.IsHuman() => new HumanRole(role, hub),
         _ when role.IsAlive() => new PlayableScps.FpcStandardScp(role, hub),
+        RoleTypeId.Spectator or RoleTypeId.Overwatch => new Spectating.SpectatorRole(role, hub),
         _ => new PlayerRoleBase(role),
     };
 

@@ -1,6 +1,7 @@
 extern alias sdk;
 using System.Runtime.CompilerServices;
 using Interactables.Interobjects.DoorUtils;
+using InventorySystem.Items.Pickups;
 using Mirror;
 using UnityEngine;
 using SdkKind = sdk::SLForge.SDK.World.LockerKind;
@@ -10,6 +11,11 @@ using SdkLockers = sdk::SLForge.SDK.World.Lockers;
 namespace MapGeneration.Distributors;
 
 public class SpawnableStructure : NetworkBehaviour { private protected SpawnableStructure() { } }
+
+public static class ItemDistributor
+{
+    public static void SpawnPickup(ItemPickupBase ipb) => NetworkServer.Spawn(ipb.gameObject);
+}
 
 public abstract class BaseLocker : SpawnableStructure
 {
@@ -69,10 +75,22 @@ public class Locker : BaseLocker
         return true;
     }
 
+    /// <summary>LabAPI's pickups of a chamber.</summary>
+    internal static Func<uint, IEnumerable<ItemPickupBase>> PickupsOf = _ => [];
+    /// <summary>A loaded plugin reads what is in the chambers, which are fields and so have to be kept up to date.</summary>
+    internal static bool IsContentRead { get; set; }
+
     private void Take(SdkLocker state)
     {
         foreach (var (chamber, now) in Chambers.Zip(state.Chambers))
             (chamber.RequiredPermissions, chamber.IsOpen) = ((DoorPermissionFlags)now.Permissions, now.IsOpen);
+        if (!IsContentRead || LockerState.All.Now.Find(one => one.Id == netId) is not { } known)
+            return;
+        foreach (var (index, chamber) in Chambers.Index())
+        {
+            chamber.WasEverOpened = known.Opened.ElementAtOrDefault(index);
+            chamber.Content = [.. (known.Contents.ElementAtOrDefault(index) ?? []).SelectMany(PickupsOf)];
+        }
     }
 
     public void RpcPlayDenied(byte chamberId, DoorPermissionFlags perms) =>
@@ -98,6 +116,18 @@ public class LockerChamber : MonoBehaviour, IDoorPermissionRequester
         (RequiredPermissions, _requiresAll, IsOpen) = (policy.RequiredPermissions, policy.RequireAll, isOpen);
 
     public bool IsOpen;
+    public bool WasEverOpened;
+    /// <summary>What lies in it. Changing the list changes nothing.</summary>
+    public List<ItemPickupBase> Content = [];
+
+    /// <summary>The server keeps these to itself: it spawns what is left when the chamber opens.</summary>
+    [NotYet]
+    public List<ItemPickupBase> ToBeSpawned = [];
+    [NotYet]
+    public bool SpawnOnFirstChamberOpening;
+    [NotYet]
+    public Transform? Spawnpoint;
+
     public DoorPermissionFlags RequiredPermissions;
     public DoorPermissionsPolicy PermissionsPolicy => new(RequiredPermissions, _requiresAll);
     public string RequesterLogSignature => "LockerChamber";

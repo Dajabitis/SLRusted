@@ -114,6 +114,8 @@ public partial class Room
         room.TryGetRotation(out var turned);
         Rotation = new(turned.X, turned.Y, turned.Z, turned.W);
         GameObject.transform.Real = new FixedPlace(0, GameObject.name, Position, Rotation, () => true);
+        Base = new((int)room.Index, Name, Zone);
+        GameObject.Attach(Base);
     }
 
     public static IReadOnlyCollection<Room> List => Map.Rooms;

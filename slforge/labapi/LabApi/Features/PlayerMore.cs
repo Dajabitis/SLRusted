@@ -163,6 +163,7 @@ public partial class Player
     // Items.
 
     public bool IsWithoutItems => !Items.Any();
+    public InventorySystem.Inventory Inventory => ReferenceHub.inventory;
     public bool IsOutOfAmmo => Ammo.Values.All(amount => amount == 0);
     public ushort GetAmmo(ItemType item) => Ammo.GetValueOrDefault(item);
     public void AddAmmo(ItemType item, ushort amount) => ServerTurn.Do(() =>

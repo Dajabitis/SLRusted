@@ -58,6 +58,16 @@ public class Object
     /// <summary>There is only one scene, which stays.</summary>
     public static void DontDestroyOnLoad(Object target) { }
 
+    /// <summary>Those that the server has of a type, as far as the bridge has objects for them.</summary>
+    internal static Func<Type, IEnumerable<Component>> OfServer = _ => [];
+
+    public static T[] FindObjectsOfType<T>() where T : Object => FindObjectsOfType<T>(false);
+
+    /// <summary>What plugins have made, and the players, rooms, doors, pickups, generators and lockers.</summary>
+    public static T[] FindObjectsOfType<T>(bool includeInactive) where T : Object =>
+        [.. OfServer(typeof(T)).Concat(Scene.Everything).OfType<T>().Distinct()
+            .Where(found => found && (includeInactive || found is not Component { Owner: { activeInHierarchy: false } }))];
+
     private static bool IsNull(Object? value) => value is null || value.Destroyed;
 
     public static bool operator ==(Object? x, Object? y) =>

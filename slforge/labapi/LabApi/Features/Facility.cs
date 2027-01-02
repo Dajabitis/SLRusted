@@ -137,6 +137,7 @@ public class LightsController
 public partial class Room
 {
     internal sdk::SLForge.SDK.World.Room Sdk => _room;
+    public RoomIdentifier Base { get; }
     internal static IReadOnlyCollection<Room> All => [.. sdk::SLForge.SDK.World.Map.Rooms.Select(Of)];
 
     public static IEnumerable<Room> Get(RoomName roomName) => All.Where(room => room.Name == roomName);
@@ -219,7 +220,7 @@ public class Generator : Structure
     internal static Generator Of(uint id)
     {
         if (!Known.TryGetValue(id, out Generator? known))
-            Known.Add(id, known = new(new(id, new((DoorPermissionFlags)(Find(id)?.Permissions ?? 0)))));
+            Known.Add(id, known = new(new Scp079Generator(id, new((DoorPermissionFlags)(Find(id)?.Permissions ?? 0)))));
         return known;
     }
 

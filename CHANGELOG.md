@@ -1,5 +1,9 @@
 # Changelog
 
+## More of the game and Unity for LabAPI plugins · unpublished, 2027-01-02
+
+- LabAPI plugins can use some 50 more things of the game and Unity, such as `RoundStart`, `InventoryExtensions.OnItemAdded`, the ammo of magazines and inventories, the size of rooms, `Physics.CheckCapsule`, `FindObjectsOfType` and `ColorUtility`.
+
 ## The version of a nightly package · unpublished, 2027-01-02
 
 - A server from Nightly says `nightly-` and its commit as its version, such as `nightly-65d370ea`. Before it said the number of the last release.

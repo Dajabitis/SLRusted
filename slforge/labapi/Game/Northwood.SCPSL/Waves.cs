@@ -8,7 +8,7 @@ namespace Respawning
 {
     public static class WaveManager
     {
-        public static List<SpawnableWaveBase> Waves { get; } =
+        public static readonly List<SpawnableWaveBase> Waves =
             [new NtfSpawnWave(), new ChaosSpawnWave(), new NtfMiniWave(), new ChaosMiniWave()];
 
         /// <summary>The wave that is on its way. A field in the game too, so the bridge keeps it up to date.</summary>
@@ -25,9 +25,17 @@ namespace Respawning
 
 namespace Respawning.Waves
 {
-    public abstract class TimeBasedWave : SpawnableWaveBase
+    public interface IAnimatedWave
+    {
+        float AnimationDuration { get; }
+    }
+
+    public abstract class TimeBasedWave : SpawnableWaveBase, IAnimatedWave
     {
         private protected TimeBasedWave(Faction faction, WaveType type) : base(faction) => Timer = new WaveTimer(type);
+
+        /// <summary>Seconds from the call of the vehicle until the players are there.</summary>
+        public float AnimationDuration => WaveState.All.Now.ElementAtOrDefault(WaveManager.Waves.IndexOf(this))?.Animation ?? 0;
         public WaveTimer Timer { get; }
     }
 

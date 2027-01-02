@@ -270,7 +270,7 @@ namespace InventorySystem.Items.Firearms
     {
         public FirearmTemplate(ItemType type, byte impactModule)
         {
-            ItemTypeId = type;
+            (ItemTypeId, Category) = (type, type.CategoryOf());
             AllSubcomponents = [.. Enumerable.Range(0, impactModule).Select(_ => new Modules.OtherModule(this)), new Modules.ImpactEffectsModule(this)];
         }
     }

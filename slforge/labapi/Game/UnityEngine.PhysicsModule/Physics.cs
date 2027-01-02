@@ -41,6 +41,24 @@ public static class Physics
         };
         return true;
     }
+
+    public static bool Linecast(Vector3 start, Vector3 end, int layerMask, QueryTriggerInteraction queryTriggerInteraction) =>
+        Linecast(start, end, out _, layerMask, queryTriggerInteraction);
+
+    /// <summary>As <see cref="Raycast(Vector3, Vector3, out RaycastHit, float, int)"/>.</summary>
+    public static bool Linecast(Vector3 start, Vector3 end, out RaycastHit hitInfo, int layerMask, QueryTriggerInteraction queryTriggerInteraction)
+    {
+        hitInfo = default;
+        Vector3 way = end - start;
+        return way.sqrMagnitude > 0 && Raycast(start, way, out hitInfo, way.magnitude, layerMask, queryTriggerInteraction);
+    }
+
+    /// <summary>Asks the server whether a capsule touches the map.</summary>
+    internal static Func<Vector3, Vector3, float, int, bool, bool>? TouchesCapsule;
+
+    /// <summary>Meets the map, never pickups or players. Triggers count unless they are to be ignored, as in Unity.</summary>
+    public static bool CheckCapsule(Vector3 start, Vector3 end, float radius, int layermask, QueryTriggerInteraction queryTriggerInteraction) =>
+        TouchesCapsule?.Invoke(start, end, radius, layermask, queryTriggerInteraction != QueryTriggerInteraction.Ignore) == true;
 }
 
 public enum ForceMode { Force, Impulse, VelocityChange, Acceleration = 5 }
@@ -56,6 +74,9 @@ internal interface IBody
 
     /// <summary>For one physics step.</summary>
     void AddForce(Vector3 force) => Velocity += force * (Time.fixedDeltaTime / Mathf.Max(Mass, LightestMass));
+
+    /// <summary>The server wakes what is given a speed.</summary>
+    void Wake() => Velocity = Velocity;
 
     /// <summary><c>PickupStandardPhysics.MinWeight</c>.</summary>
     const float LightestMass = 0.001f;
@@ -74,6 +95,9 @@ public class Rigidbody : Component
     public Vector3 position { get => _body.Position; set => _body.Position = value; }
     public Quaternion rotation { get => _body.Rotation; set => _body.Rotation = value; }
     public float mass => _body.Mass;
+    /// <summary>The server never holds one still.</summary>
+    public bool isKinematic => false;
+    public void WakeUp() => _body.Wake();
 
     public void AddForce(Vector3 force) => AddForce(force, ForceMode.Force);
 

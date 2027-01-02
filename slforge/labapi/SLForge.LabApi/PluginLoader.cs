@@ -9,6 +9,8 @@ using LabApi.Loader.Features.Plugins;
 using LabApi.Loader.Features.Plugins.Configuration;
 using LabApi.Loader.Features.Plugins.Enums;
 using LabApi.Loader.Features.Yaml;
+using BaseChamber = MapGeneration.Distributors.LockerChamber;
+using BaseLocker = MapGeneration.Distributors.Locker;
 using SdkPlugin = sdk::SLForge.SDK.Plugin;
 
 namespace SLForge.LabApi;
@@ -47,7 +49,10 @@ internal sealed class PluginLoader(SdkPlugin.IPluginCommands commands)
             Logger.Running = null;
         }
         HarmonyPatches.Refresh();
-        InventorySystem.Inventory.IsRead = _assemblies.Assemblies.Any(PluginAssemblies.ReadsInventory);
+        InventorySystem.Inventory.IsRead = _assemblies.Assemblies.Any(assembly => PluginAssemblies.Reads(assembly,
+            nameof(InventorySystem.InventoryInfo), nameof(InventorySystem.InventoryInfo.Items), nameof(InventorySystem.InventoryInfo.ReserveAmmo)));
+        BaseLocker.IsContentRead = _assemblies.Assemblies.Any(assembly => PluginAssemblies.Reads(assembly,
+            "LockerChamber", nameof(BaseChamber.Content), nameof(BaseChamber.WasEverOpened)));
         Log("INFO", $"{_enabled.Count} of {files.Count} plugins enabled{(files.Count == 0 ? $" ({PathManager.Plugins.FullName} is empty)" : "")}");
     }
 
@@ -118,7 +123,8 @@ internal sealed class PluginLoader(SdkPlugin.IPluginCommands commands)
             Logger.Running = null;
         }
         _enabled.Clear();
-        InventorySystem.Inventory.IsRead = false;
+        InventorySystem.Inventory.IsRead = BaseLocker.IsContentRead = false;
+        InventorySystem.InventoryExtensions.Forget();
         try
         {
             if (_assemblies is not null)

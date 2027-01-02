@@ -8,6 +8,7 @@ use sl_net::ConnectionId;
 use sl_net::MirrorServer;
 use sl_net::server::RELIABLE;
 use sl_net::world::{HOST_CONNECTION, World};
+use sl_physics::{Filter, PhysicsWorld};
 
 use crate::admin::broadcast::TARGET_CLEAR_ELEMENTS;
 use crate::admin_toys::{Pose, ToyKind};
@@ -57,6 +58,19 @@ enum Request {
     DoorRooms,
     RoomAt {
         position: Vec3,
+    },
+    RoomBounds {
+        room: usize,
+    },
+    Layer {
+        name: String,
+    },
+    CheckCapsule {
+        start: Vec3,
+        end: Vec3,
+        radius: f32,
+        layers: u32,
+        triggers: bool,
     },
     Lockers,
     Hazards,
@@ -166,6 +180,23 @@ fn known(is_done: bool, what: &str) -> Result<Value, String> {
     }
 }
 
+/// `Physics.CheckCapsule`: a sphere that goes from one end to the other, and what it meets at once.
+fn touches_capsule(
+    physics: &PhysicsWorld,
+    start: Vec3,
+    end: Vec3,
+    radius: f32,
+    filter: Filter,
+) -> bool {
+    let along = [end[0] - start[0], end[1] - start[1], end[2] - start[2]];
+    let length = along.iter().map(|part| part * part).sum::<f32>().sqrt();
+    physics.check_sphere(start, radius, filter)
+        || (length > 0.0
+            && physics
+                .sphere_cast_with_normal(start, radius, along, length, filter, |_| true)
+                .is_some())
+}
+
 impl Session {
     /// Answers one request of a plugin. `conn` is the player it is about, if any.
     pub fn plugin_world_request(
@@ -211,6 +242,36 @@ impl Session {
             Request::RoomAt { position } => {
                 let position = numbers(&json!(position))?;
                 json!(self.rooms.room_at(position, self.physics.as_ref()))
+            }
+            Request::RoomBounds { room } => {
+                json!(
+                    self.rooms
+                        .renderer_bounds(room)
+                        .map(|bounds| [bounds.min, bounds.max])
+                )
+            }
+            Request::Layer { name } => {
+                let physics = self.physics.as_ref().ok_or("the server has no physics")?;
+                json!(physics.layers().index(&name))
+            }
+            Request::CheckCapsule {
+                start,
+                end,
+                radius,
+                layers,
+                triggers,
+            } => {
+                let (start, end) = (numbers(&json!(start))?, numbers(&json!(end))?);
+                let radius = number(&json!(radius))?;
+                if radius < 0.0 {
+                    return Err("the radius is out of range".to_owned());
+                }
+                let physics = self.physics.as_ref().ok_or("the server has no physics")?;
+                let filter = Filter {
+                    triggers,
+                    ..Filter::from(layers)
+                };
+                json!(touches_capsule(physics, start, end, radius, filter))
             }
             Request::Lockers => self.plugin_lockers(at.world),
             Request::Hazards => self.plugin_hazards(),
@@ -398,7 +459,12 @@ impl Session {
                 let contents: Vec<Vec<u32>> = (self.lockers.chambers(id).into_iter())
                     .map(|(_, _, pickups)| pickups)
                     .collect();
-                json!({ "id": id, "place": self.plugin_place(id, world), "contents": contents })
+                json!({
+                    "id": id,
+                    "place": self.plugin_place(id, world),
+                    "contents": contents,
+                    "opened": self.lockers.ever_opened(id),
+                })
             })
             .collect()
     }

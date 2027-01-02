@@ -33,7 +33,7 @@ namespace InventorySystem
         public static Dictionary<ItemType, Items.ItemBase> AvailableItems => field ??= new[]
         {
             ItemType.GrenadeHE, ItemType.GrenadeFlash, ItemType.SCP018, ItemType.SCP2176,
-        }.ToDictionary(type => type, Items.ItemBase (type) => new ThrowableItem { ItemTypeId = type, Projectile = ThrownProjectile.Of(type) });
+        }.ToDictionary(type => type, Items.ItemBase (type) => new ThrowableItem { ItemTypeId = type, Category = type.CategoryOf(), Projectile = ThrownProjectile.Of(type) });
 
         public static bool TryGetItem<T>(ItemType itemType, out T? result) where T : Items.ItemBase =>
             (result = AvailableItems.GetValueOrDefault(itemType) as T) is not null;
@@ -100,6 +100,10 @@ namespace InventorySystem.Items.Pickups
                 InfoChanged?.Invoke(value);
             }
         }
+
+        /// <summary>LabAPI's way to spawn it.</summary>
+        internal Action? Show { get; set; }
+        internal override void ServerSpawn() => Show?.Invoke();
 
         public void DestroySelf() => Mirror.NetworkServer.Destroy(gameObject);
 
@@ -211,6 +215,9 @@ namespace InventorySystem.Items.ThrowableProjectiles
                 get => projectile.netId == 0 ? projectile._velocity : throw Flying();
                 set => projectile._velocity = projectile.netId == 0 ? value : throw Flying();
             }
+
+            /// <summary>It never sleeps.</summary>
+            public void Wake() { }
 
             public Vector3 AngularVelocity { get => Vector3.zero; set => throw new NotSupportedException("Plugins cannot spin grenades yet"); }
 

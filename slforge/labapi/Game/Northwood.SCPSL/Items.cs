@@ -58,7 +58,7 @@ namespace InventorySystem.Items
     public abstract class ItemBase : MonoBehaviour
     {
         public ItemType ItemTypeId;
-        public ItemCategory Category => ItemTypeId.CategoryOf();
+        public ItemCategory Category;
         public ushort ItemSerial { get; internal set; }
         public Identifiers.ItemIdentifier ItemId => new(ItemTypeId, ItemSerial);
         internal SdkPlayer Holder { get; private set; }
@@ -68,7 +68,7 @@ namespace InventorySystem.Items
         /// <summary>The same item for the game's code, which knows more kinds than are of use to plugins.</summary>
         internal T As<T>(T item) where T : ItemBase
         {
-            (item.Holder, item.ItemTypeId, item.ItemSerial) = (Holder, ItemTypeId, ItemSerial);
+            (item.Holder, item.ItemTypeId, item.Category, item.ItemSerial) = (Holder, ItemTypeId, Category, ItemSerial);
             return item;
         }
 
@@ -83,7 +83,7 @@ namespace InventorySystem.Items
                 : type.IsFirearm() ? new Firearms.Firearm()
                 : !known || (permissions == 0 && !isSingleUse) ? new PlainItem()
                 : isSingleUse ? new Keycards.SingleUseKeycardItem() : new Keycards.KeycardItem();
-            (item.Holder, item.ItemTypeId, item.ItemSerial) = (holder, type, serial);
+            (item.Holder, item.ItemTypeId, item.Category, item.ItemSerial) = (holder, type, type.CategoryOf(), serial);
             return item;
         }
     }
@@ -234,10 +234,13 @@ namespace InventorySystem.Items.Usables.Scp1344
 
 namespace InventorySystem
 {
-    /// <summary>What a player carries, as of the last frame. Changing it changes nothing.</summary>
+    /// <summary>What a player carries, as of the last frame.</summary>
     public class InventoryInfo
     {
+        /// <summary>Changing it changes nothing.</summary>
         public Dictionary<ushort, ItemBase> Items = [];
+        /// <summary>The server gets what is changed here with <see cref="Inventory.SendAmmoNextFrame"/>. It refuses more than one can carry.</summary>
+        public Dictionary<ItemType, ushort> ReserveAmmo = [];
     }
 
     public class Inventory : Mirror.NetworkBehaviour
@@ -248,6 +251,9 @@ namespace InventorySystem
         internal static bool IsRead { get; set; }
 
         public InventoryInfo UserInventory = new();
+        public bool SendAmmoNextFrame;
+        /// <summary>What <see cref="InventoryExtensions"/> has told of. Null before the first look.</summary>
+        private Dictionary<ushort, ItemBase>? _told;
 
         [ServerCalls, MethodImpl(ServerCall.Kept)]
         public void ServerSelectItem(ushort itemSerial) => ServerCall.Here("Player.CurrentItem of LabAPI");
@@ -263,14 +269,46 @@ namespace InventorySystem
             return this;
         }
 
-        internal void Refresh(SdkPlayer player)
+        internal void Refresh(ReferenceHub hub)
         {
+            SdkPlayer player = hub.Player;
+            RefreshAmmo(player);
             var carried = player.Exists ? player.Inventory.Snapshots.ToDictionary(item => (ushort)item.Serial, item => (ItemType)item.ItemTypeId) : [];
             foreach (ushort gone in UserInventory.Items.Keys.Where(serial => !carried.ContainsKey(serial)).ToArray())
                 UserInventory.Items.Remove(gone);
             foreach (var (serial, type) in carried)
                 if (!UserInventory.Items.TryGetValue(serial, out ItemBase? known) || known.ItemTypeId != type)
                     UserInventory.Items[serial] = ItemBase.Of(player, type, serial);
+            Tell(hub);
+        }
+
+        private void RefreshAmmo(SdkPlayer player)
+        {
+            if (!player.Exists)
+                return;
+            var ammo = player.Inventory.Ammo.ToDictionary(kind => (ItemType)kind.ItemTypeId, kind => (ushort)kind.Amount);
+            if (SendAmmoNextFrame)
+            {
+                SendAmmoNextFrame = false;
+                foreach (var (type, amount) in UserInventory.ReserveAmmo)
+                    if (ammo.GetValueOrDefault(type) != amount && player.Inventory.TrySetAmmo((sdk::SLForge.SDK.Features.Items.ItemTypeId)type, amount))
+                        ammo[type] = amount;
+            }
+            UserInventory.ReserveAmmo.Clear();
+            foreach (var (type, amount) in ammo)
+                UserInventory.ReserveAmmo[type] = amount;
+        }
+
+        private void Tell(ReferenceHub hub)
+        {
+            Dictionary<ushort, ItemBase> before = _told ?? UserInventory.Items;
+            _told = new(UserInventory.Items);
+            foreach (var (serial, item) in before)
+                if (!_told.ContainsKey(serial))
+                    InventoryExtensions.TellRemoved(hub, item);
+            foreach (var (serial, item) in _told)
+                if (!before.ContainsKey(serial))
+                    InventoryExtensions.TellAdded(hub, item);
         }
     }
 }

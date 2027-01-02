@@ -31,6 +31,8 @@ public sealed class ReferenceHub : NetworkBehaviour, IEquatable<ReferenceHub>
         (hub = connection is null ? null : Everyone().FirstOrDefault(known => known.connectionToClient.connectionId == connection.connectionId)) is not null;
     public static bool TryGetHub(int playerId, out ReferenceHub? hub) => (hub = Everyone().FirstOrDefault(known => known.PlayerId == playerId)) is not null;
 
+    public static bool TryGetHubNetID(uint netId, out ReferenceHub? hub) => (hub = Everyone().FirstOrDefault(known => known.netId == netId)) is not null;
+
     public static HashSet<ReferenceHub> AllHubs => [.. Everyone()];
 
     public Inventory inventory = new();

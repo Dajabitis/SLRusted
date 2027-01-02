@@ -242,7 +242,7 @@ internal static class ActionEvents
 
     private static bool JudgeGenerator(Player player, QuestionSubject subject)
     {
-        GeneratorBase machine = new(subject.NetId, default);
+        Scp079Generator machine = new(subject.NetId, default);
         Generator generator = Generator.Get(machine)!;
         GeneratorColliderId part = (GeneratorColliderId)subject.OldItemType;
         if (HarmonyPatches.IsPatched("GeneratorBase.ServerInteract")

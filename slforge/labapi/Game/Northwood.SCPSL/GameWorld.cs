@@ -76,6 +76,8 @@ internal sealed record RoundDetails
     public static readonly Reading<RoundDetails> One = new(() => GameWorld.Ask<RoundDetails>(new { Op = "round" }));
     public bool LobbyLocked { get; init; }
     public bool Locked { get; init; }
+    /// <summary><c>RoundStart.Timer</c>. -2 waits for players, as long as the server has not been asked.</summary>
+    public short Timer { get; init; } = -2;
     public int ExtraTargets { get; init; }
     public int Targets { get; init; }
     public int ScpKills { get; init; }
@@ -144,6 +146,8 @@ internal sealed record LockerState
     public PlaceState? Place { get; init; }
     /// <summary>The net ids of the pickups in each chamber.</summary>
     public uint[][] Contents { get; init; } = [];
+    /// <summary>Whether each chamber has ever been open.</summary>
+    public bool[] Opened { get; init; } = [];
 }
 
 internal sealed record HazardState

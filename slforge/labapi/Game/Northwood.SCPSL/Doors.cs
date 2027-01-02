@@ -285,9 +285,25 @@ namespace Interactables.Interobjects
 
 namespace MapGeneration.Distributors
 {
-    public class GeneratorBase : NetworkBehaviour, IDoorPermissionRequester
+    public class Scp079Generator : GeneratorBase
     {
-        internal GeneratorBase(uint id, DoorPermissionsPolicy policy) => (netId, PermissionsPolicy) = (id, policy);
+        internal Scp079Generator(uint id, DoorPermissionsPolicy policy) : base(id, policy) { }
+    }
+
+    /// <summary>LabAPI's <c>Generator</c> can also change it.</summary>
+    public abstract class GeneratorBase : SpawnableStructure, IDoorPermissionRequester
+    {
+        private protected GeneratorBase(uint id, DoorPermissionsPolicy policy) => (netId, PermissionsPolicy) = (id, policy);
+
+        private GeneratorState State => GeneratorState.All.Now.Find(state => state.Id == netId) ?? new();
+        public bool IsOpen => State.Open;
+        public bool IsUnlocked => State.Unlocked;
+        public bool Activating => State.Activating;
+        public bool Engaged => State.Engaged;
+        public short RemainingTime => (short)State.Remaining;
+        public float TotalActivationTime => State.ActivationTime;
+        public float TotalDeactivationTime => State.DeactivationTime;
+
         public DoorPermissionsPolicy PermissionsPolicy { get; }
         public string RequesterLogSignature => $"Generator_{netId}";
 

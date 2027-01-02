@@ -693,6 +693,14 @@ impl Lockers {
         })
     }
 
+    /// `LockerChamber.WasEverOpened` of each chamber.
+    pub fn ever_opened(&self, net_id: u32) -> Vec<bool> {
+        let locker = self.lockers.get(&net_id);
+        locker.map_or_else(Vec::new, |l| {
+            l.chambers.iter().map(|c| c.ever_opened).collect()
+        })
+    }
+
     /// Where a chamber's interactable collider is right now: an open flap carries its own button
     /// with it, exactly like `InteractableCollider.transform.position` in the original.
     pub fn chamber_point(&self, net_id: u32, chamber: u8) -> Option<[f32; 3]> {

@@ -101,15 +101,15 @@ internal sealed class PluginAssemblies : AssemblyLoadContext
         return [.. missing];
     }
 
-    /// <summary>Whether the assembly reads what its owner carries through the game's own fields.</summary>
-    public static unsafe bool ReadsInventory(Assembly assembly)
+    /// <summary>Whether the assembly uses one of these members. Fields have to be kept up to date for it.</summary>
+    /// <param name="type">As <see cref="NameOf"/> names it.</param>
+    public static unsafe bool Reads(Assembly assembly, string type, params string[] members)
     {
         if (!assembly.TryGetRawMetadata(out byte* blob, out int length))
             return false;
         MetadataReader reader = new(blob, length);
-        return reader.MemberReferences.Select(reader.GetMemberReference).Any(member =>
-            NameOf(reader, member.Parent) == nameof(InventorySystem.InventoryInfo)
-            && reader.GetString(member.Name) == nameof(InventorySystem.InventoryInfo.Items));
+        return reader.MemberReferences.Select(reader.GetMemberReference)
+            .Any(member => members.Contains(reader.GetString(member.Name)) && NameOf(reader, member.Parent) == type);
     }
 
     /// <summary>The name of a type in one of the game's assemblies; null for any other.</summary>

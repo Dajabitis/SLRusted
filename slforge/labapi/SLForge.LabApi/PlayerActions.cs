@@ -91,9 +91,9 @@ internal sealed class PlayerActions
             HarmonyPatches.Refresh();
             Room.Remember();
         }
-        if (InventorySystem.Inventory.IsRead)
+        if (InventorySystem.Inventory.IsRead || InventorySystem.InventoryExtensions.IsHeard)
             foreach (Player player in Player.List)
-                player.ReferenceHub.inventory.Refresh(player.ReferenceHub.Player);
+                player.ReferenceHub.inventory.Refresh(player.ReferenceHub);
         DecisionKinds wanted = Wanted();
         if ((wanted & Judged) != 0)
         {

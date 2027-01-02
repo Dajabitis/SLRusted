@@ -13,6 +13,7 @@ internal static class Scene
     private static float _untilFixed;
 
     internal static void Add(MonoBehaviour behaviour) => Running.Add(behaviour);
+    internal static IEnumerable<Component> Everything => Running;
     internal static void DestroyLater(Object what, float seconds) => Leaving.Add((what, Time.time + Mathf.Max(seconds, 0)));
 
     /// <summary>The object of a component that the server made. Objects for the same thing share one.</summary>
