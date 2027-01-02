@@ -17,7 +17,7 @@ internal static unsafe partial class Program
         PluginEventSubscriptions first = new(action => action(), (name, _) => failed.Add(name));
         PluginEventSubscriptions second = new(action => action(), (name, _) => failed.Add(name));
         List<PlayerAuthenticatingEvent> seen = [];
-        IDisposable hold = null;
+        IDisposable? hold = null;
         bool hasLeft = false;
 
         Check(!NewcomerHub.NeedsTurn && Server.MaxPlayers == 20, "nobody listens to newcomers");

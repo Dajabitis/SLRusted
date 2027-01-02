@@ -23,7 +23,7 @@ internal static unsafe partial class Program
         Check(AskedPermissions.SequenceEqual([$"1 {id}\nfixture.yes", "2 vip\nfixture.no"]), "asked by name");
 
         AskedPermissions.Clear();
-        string plugin = typeof(Program).Assembly.GetName().Name;
+        string plugin = typeof(Program).Assembly.GetName().Name!;
         Check(Permissions.User(id).Set("shop.buy", true) && Permissions.Group("vip").SetWeight(9), "changed");
         Check(AskedPermissions[0] == $"{{\"op\":\"change\",\"plugin\":\"{plugin}\",\"what\":\"set\",\"user\":\"{id}\",\"value\":\"shop.buy\",\"on\":true}}", AskedPermissions[0]);
         Check(AskedPermissions[1].Contains("\"what\":\"weight\",\"rank\":\"vip\"") && AskedPermissions[1].Contains("\"number\":9"), AskedPermissions[1]);
@@ -33,7 +33,7 @@ internal static unsafe partial class Program
         Check(!Permissions.Group("vip").Delete() && Permissions.User(id).Info is null && Permissions.Groups.Count == 0, "refused");
 
         permissionReply = """+[{"name":"vip","title":"VIP","color":"red","weight":9,"hidden":true,"inherits":["default"],"permissions":{"shop.buy":true,"shop.sell":false}}]""";
-        PermissionGroupInfo vip = Permissions.Group("VIP").Info;
+        PermissionGroupInfo vip = Permissions.Group("VIP").Info!;
         Check(vip is { Name: "vip", Title: "VIP", Color: "red", Weight: 9, IsHidden: true } && vip.InheritedGroups.Single() == "default"
             && vip.Permissions["shop.buy"] && !vip.Permissions["shop.sell"], "a rank");
         permissionReply = $$$"""+{"id":"{{{id}}}","nickname":"Nick","ranks":["vip"],"permissions":{}}""";
@@ -82,7 +82,7 @@ internal static unsafe partial class Program
     static void WorldRequestTests()
     {
         var player = Player.GetByConnectionId(ConnectionId);
-        Check(WorldRequests.TryAsk("""{"op":"teslas"}""", out string answer) && answer == """["0",{"op":"teslas"}]""", "about the world");
+        Check(WorldRequests.TryAsk("""{"op":"teslas"}""", out string? answer) && answer == """["0",{"op":"teslas"}]""", "about the world");
         Check(WorldRequests.TryAsk("""{"op":"player"}""", out answer, player) && answer.StartsWith($"[\"{player.Handle.Id}\"", StringComparison.Ordinal), "about a player");
         string text = $$"""{"op":"intercom","text":"{{new string('x', 5000)}}"}""";
         Check(WorldRequests.TryAsk(text, out answer) && answer.Contains(text, StringComparison.Ordinal), "longer than the first buffer");

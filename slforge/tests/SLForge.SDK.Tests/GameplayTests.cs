@@ -391,11 +391,11 @@ internal static unsafe partial class Program
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static int GSettingsNext(IntPtr c, int* values, byte* p, int cap, int* written)
     {
-        bool isAny = SettingAnswers.TryDequeue(out int[] answer);
+        bool isAny = SettingAnswers.TryDequeue(out int[]? answer);
         for (int i = 0; i < 4; i++)
-            values[i] = isAny ? answer[i] : 0;
+            values[i] = isAny ? answer![i] : 0;
         p[0] = 1;
-        *written = isAny && answer[1] == 1 ? 1 : 0;
+        *written = isAny && answer![1] == 1 ? 1 : 0;
         return 0;
     }
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
