@@ -68,7 +68,7 @@ fn write_to(report: &Report, folder: &Path) -> std::io::Result<PathBuf> {
     let now = chrono::Local::now();
     let heading = Heading {
         date: now.format("%Y-%m-%d %H:%M").to_string(),
-        version: env!("CARGO_PKG_VERSION").to_owned(),
+        version: sl_game::VERSION.to_owned(),
     };
     std::fs::create_dir_all(folder)?;
     let file = folder.join(format!("{}.html", now.format("%Y-%m-%d_%H-%M-%S")));

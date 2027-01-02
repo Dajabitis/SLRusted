@@ -1,5 +1,9 @@
 # Changelog
 
+## The version of a nightly package · unpublished, 2027-01-02
+
+- A server from Nightly says `nightly-` and its commit as its version, such as `nightly-65d370ea`. Before it said the number of the last release.
+
 ## SLForge's folders for plugins · unpublished, 2027-01-02
 
 - SLForge plugins can ask `Paths` for the folders of SLForge, the plugins, their settings and their data.

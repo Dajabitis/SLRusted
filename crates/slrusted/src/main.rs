@@ -1810,7 +1810,7 @@ fn spawn_key_refresh(
 static PROFILE_ALLOCATOR: sl_profiling::CountingAllocator = sl_profiling::CountingAllocator;
 
 const VERSION: &str = concat!(
-    env!("CARGO_PKG_VERSION"),
+    env!("SLRUSTED_VERSION"),
     " (",
     env!("SLRUSTED_GIT_COMMIT"),
     ")"

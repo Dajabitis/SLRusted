@@ -22,6 +22,7 @@ jobs:
     uses: ./.github/workflows/package.yml
     with:
       commit: ${{ github.event.workflow_run.head_sha }}
+      nightly: true
 
   publish:
     name: Replace the nightly release

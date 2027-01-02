@@ -1071,7 +1071,7 @@ fn version(_: &[&str], _: &Sender, ctx: &mut Ctx) -> Outcome {
         true,
         format!(
             "Server Version: {game_version} (SLRusted {})",
-            env!("CARGO_PKG_VERSION")
+            crate::VERSION
         ),
     )
 }
@@ -1172,7 +1172,7 @@ fn build_info_text(data_version: Option<&str>, active_holiday: i32) -> String {
          Reference build type: PublicBeta\n\
          Reference build timestamp: {GAME_BUILD_TIMESTAMP}\n\
          Reference public beta: True",
-        env!("CARGO_PKG_VERSION")
+        crate::VERSION
     )
 }
 

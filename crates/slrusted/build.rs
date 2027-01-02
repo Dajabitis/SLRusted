@@ -1,4 +1,4 @@
-use std::{path::Path, process::Command};
+use std::{env, path::Path, process::Command};
 
 fn git(args: &[&str]) -> Option<String> {
     let output = Command::new("git").args(args).output().ok()?;
@@ -23,4 +23,12 @@ fn main() {
     }
     let commit = git(&["rev-parse", "--verify", "HEAD"]).unwrap_or_else(|| "unknown".into());
     println!("cargo:rustc-env=SLRUSTED_GIT_COMMIT={commit}");
+    // As `sl_game::VERSION`.
+    println!("cargo:rerun-if-env-changed=SLRUSTED_VERSION");
+    let version = env::var("SLRUSTED_VERSION")
+        .ok()
+        .filter(|version| !version.is_empty())
+        .or_else(|| env::var("CARGO_PKG_VERSION").ok())
+        .expect("cargo sets the version");
+    println!("cargo:rustc-env=SLRUSTED_VERSION={version}");
 }

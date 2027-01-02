@@ -9,6 +9,10 @@ on:
         description: The commit to build
         required: true
         type: string
+      nightly:
+        description: Call the version nightly and the commit
+        default: false
+        type: boolean
   pull_request:
     branches: [dev]
     paths:
@@ -65,7 +69,9 @@ jobs:
       - name: Package
         env:
           FILES: ${{ matrix.files }}
+          NIGHTLY: ${{ inputs.nightly && inputs.commit || '' }}
         run: |
+          if [ -n "$NIGHTLY" ]; then export SLRUSTED_VERSION="nightly-${NIGHTLY:0:8}"; fi
           ./slrusted.sh package --${{ matrix.system }} --jobs "$(nproc)"
           mkdir package
           cd dist

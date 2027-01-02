@@ -1,5 +1,12 @@
 //! Game logic: players, roles, rounds.
 
+/// What the server calls its version: that of the workspace, or `SLRUSTED_VERSION` from the build,
+/// as in the nightly packages.
+pub const VERSION: &str = match option_env!("SLRUSTED_VERSION") {
+    Some(version) if !version.is_empty() => version,
+    _ => env!("CARGO_PKG_VERSION"),
+};
+
 pub mod admin;
 pub mod admin_toys;
 pub mod announcements;

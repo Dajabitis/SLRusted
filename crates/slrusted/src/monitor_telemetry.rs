@@ -271,7 +271,7 @@ impl MonitorTelemetry {
         snapshot.server = ServerSection {
             pid: Some(std::process::id()),
             name: Some(server_info.server_name.clone()),
-            version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+            version: Some(sl_game::VERSION.to_owned()),
             started_unix_ms,
             uptime_secs: Some(uptime.as_secs_f64()),
             target_tps: Some(f64::from(server_info.tickrate)),
