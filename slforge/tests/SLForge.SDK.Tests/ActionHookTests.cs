@@ -82,6 +82,7 @@ internal static unsafe partial class Program
         Decisions.TryListen(DecisionKinds.None);
 
         TypedActions(first);
+        ServerActions(first, RunTurns);
         first.Clear();
         second.Clear();
         ActionHub.Turn();
@@ -121,6 +122,89 @@ internal static unsafe partial class Program
         plugin.Scp.Scp173Snapping(e => e.TryGetPlayer(out known));
         ActionHub.Judge(Asked(DecisionKinds.Action, new(9, 0, -1, 0, -1, 0, false, default), DecisionActions.Scp173Snap));
         Check(known is { Nickname: "Someone", Role: RoleTypeId.Scp173 }, "players are known during a question");
+    }
+
+    static Question AskedOfServer(DecisionActions action, int item, int detail, string text, ushort serial = 0) =>
+        new(action is DecisionActions.Voice or DecisionActions.VoiceHeard ? DecisionKinds.Voice : DecisionKinds.Action, NetId, default, text,
+            new(9, serial, item, 0, -1, detail, detail != 0, default)) { Action = action };
+
+    static void ServerActions(PluginEventSubscriptions plugin, Action runTurns)
+    {
+        var heard = new List<string>();
+        plugin.Server.ExecutingCommand(e =>
+        {
+            heard.Add($"{e.Place} {e.Name} {string.Join(',', e.Arguments)} {e.Exists}");
+            (e.Name, e.Arguments) = ("kick", ["5", "a\u001fb"]);
+        });
+        Question command = AskedOfServer(DecisionActions.Command, 1, 1, "ban\u001f5\u001fbad");
+        ActionHub.Judge(command);
+        Check(heard.SequenceEqual(["RemoteAdmin ban 5,bad True"]) && command.Effect == "kick\u001f5\u001fa b", "a command can become another one");
+
+        heard.Clear();
+        plugin.Server.ExecutedCommand(e => heard.Add($"{e.Name} {string.Join(',', e.Arguments)} {e.IsSuccess} {e.Answer}"));
+        ActionHub.Judge(AskedOfServer(DecisionActions.CommandDone, 0, 1, "ban\u001f5\u001eDone!"));
+        runTurns();
+        Check(heard.SequenceEqual(["ban 5 True Done!"]), "a command that has run comes with its answer");
+
+        plugin.Communication.SendingAdminChat(e => e.Message += "!");
+        Question chat = AskedOfServer(DecisionActions.AdminChat, -1, 0, "hi");
+        ActionHub.Judge(chat);
+        Check(chat.Effect == "hi!", "the admin chat can be changed");
+
+        const string Ban = "Ann;5@steam;638000000000000000;bad;Bob;637000000000000000";
+        plugin.Server.IssuingBan(e => e.Ban = e.Ban with { Reason = "a;b\nc", EndsAt = e.Ban.EndsAt.AddTicks(1) });
+        Question ban = AskedOfServer(DecisionActions.BanIssue, 0, 0, Ban);
+        ActionHub.Judge(ban);
+        Check(ban.Effect == "Ann;5@steam;638000000000000001;a:b c;Bob;637000000000000000", "a ban can be changed and stays one line");
+
+        heard.Clear();
+        plugin.Server.UpdatingBan(e => e.Ban = e.Ban with { Reason = "new" });
+        plugin.Server.UpdatedBan(e => heard.Add($"{e.IsAddress} {e.OldBan.Reason} {e.Ban.Reason}"));
+        ActionHub.Judge(AskedOfServer(DecisionActions.BanUpdate, 1, 0, $"{Ban}\n{Ban}"));
+        plugin.Server.RevokedBan(e => heard.Add($"{e.Ban?.Id ?? "none"}"));
+        ActionHub.Judge(AskedOfServer(DecisionActions.BanRevoke, 0, 0, ""));
+        runTurns();
+        Check(heard.SequenceEqual(["True bad new", "none"]), "a ban that replaces another one knows both, and one that is not there is null");
+
+        const string Worth = """{"faction":1,"influence":15.0,"time":-10.0,"send":true,"item":-1,"old_role":-1,"new_role":-1}""";
+        heard.Clear();
+        plugin.Server.CompletingObjective(e => (e.Faction, e.Influence, e.Seconds, e.IsShown) = (WaveFaction.Insurgency, e.Influence * 2, -3, false));
+        plugin.Server.CompletingObjective(e => e.Influence = float.NaN, -1);
+        plugin.Server.CompletedObjective(e => heard.Add($"{e.Kind} {e.TargetNetId} {e.Faction} {e.Influence} {e.Seconds} {e.IsShown} {e.Item} {e.OldRole is null}"));
+        ActionHub.Judge(AskedOfServer(DecisionActions.Objective, 0, 0, Worth));
+        runTurns();
+        Check(heard.SequenceEqual(["KillEnemy 9 Insurgency 30 -3 False None True"]), "the reward of an objective can be changed");
+
+        plugin.Server.ChangingInfluence(e => (e.Faction, e.Influence) = (WaveFaction.Insurgency, e.Influence + 1));
+        Question influence = AskedOfServer(DecisionActions.Influence, 1, 0, "");
+        influence.Duration = 4;
+        ActionHub.Judge(influence);
+        Check(influence.Changed == 2 && influence.Duration == 5, "influence can go to the other faction");
+        plugin.Server.ReachingMilestone(e => e.IsAllowed = (e.Faction, e.Threshold, e.Index) != (WaveFaction.Foundation, 80, 1));
+        Question milestone = AskedOfServer(DecisionActions.Milestone, 1, 80, "", 1);
+        ActionHub.Judge(milestone);
+        Check(!milestone.IsAllowed, "a milestone can be refused");
+
+        IDisposable sending = plugin.Communication.SendingVoice(e => e.Channel = VoiceChannel.Radio);
+        ActionHub.Turn();
+        Check((listenedTo & (int)DecisionKinds.Voice) != 0, "voices are listened for");
+        Question voice = AskedOfServer(DecisionActions.Voice, 1, 0, "AQID");
+        ActionHub.Judge(voice);
+        Check(voice.Changed == (int)VoiceChannel.Radio && voice.Detail == 0, "nobody asks about listeners");
+        IDisposable receiving = plugin.Communication.ReceivingVoice(e =>
+        {
+            Check(e.Channel is null && e.ListenerNetId == 9 && e.Sound.SequenceEqual(new byte[] { 1, 2, 3 }), "who does not hear it has no channel");
+            (e.Channel, e.Sound) = (VoiceChannel.Proximity, [4, 5]);
+        });
+        ActionHub.Judge(voice);
+        Check(voice.Detail == 1, "a plugin asks about listeners");
+        Question listener = AskedOfServer(DecisionActions.VoiceHeard, 0, 0, "AQID");
+        ActionHub.Judge(listener);
+        Check(listener.Changed == 1 && listener.Effect == "BAU=", "a listener can be made to hear it");
+        sending.Dispose();
+        receiving.Dispose();
+        ActionHub.Turn();
+        Check((listenedTo & (int)DecisionKinds.Voice) == 0, "voices cost nothing without a plugin for them");
     }
 
     static void WaitingActions(PluginEventSubscriptions plugin, Action runTurns)

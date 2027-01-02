@@ -90,6 +90,8 @@ Events.Scp.Scp173Snapped(e => Log.Info($"{e.TargetNetId} was snapped"));
 - "-ed" runs in the plugin's next owner turn, when the game can be used. No plugin has refused the action, but the game may still have stopped it for a reason of its own. The event cannot be changed any more.
 - The server only asks about what a plugin subscribes to. These events need the gameplay table and have no `EventKind`.
 - `Events.Player.Authenticating` is about someone who has connected and is not in yet. It runs when the game can be used and works from any thread. `Hold()` keeps them waiting until what it returns is disposed, `ShowMessage` puts a text on their screen, `Reject` turns them away and `Left` tells that they are gone.
+- Commands, the staff's chat, bans, objectives, influence and milestones have such pairs in `Events.Server` and `Events.Communication`, such as `ExecutingCommand` and `ExecutedCommand`, which has the answer. `IssuingBan` is about the server's files, so it also comes for an address and for somebody offline; `Player.Banning` is about a player on the server.
+- `Events.Communication.SendingVoice` and `ReceivingVoice` come up to 50 times a second for each speaker, the second one also for each listener, so they have no "-ed" and must answer fast.
 - `Decisions` remains for the one plugin that answers by itself, such as the LabAPI bridge. It is asked after all "-ing" handlers and only about what they allow.
 - Where an older event tells the same, it stays the only one: `Player.Died` and `Escaped`, `Server.RoundEnded`, `Scp.Scp914KnobChanged` and `Scp914Activated`. `UsedItem` and `ReloadedWeapon` run when the use or the reload has finished.
 - Damage and role changes keep their own events, `Player.Hurting` and `Player.ChangingRole`.

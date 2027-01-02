@@ -16,7 +16,7 @@ internal sealed class PluginActions(Func<string, IActionChannels> channels, Acti
     internal DecisionKinds Wanted => (DecisionKinds)wanted;
 
     internal ActionHooks<T> Of<T>(DecisionActions action, bool? isSet = null) where T : ActionEvent, new() =>
-        Of<T>(DecisionKinds.Action, action, isSet);
+        Of<T>(action is DecisionActions.Voice or DecisionActions.VoiceHeard ? DecisionKinds.Voice : DecisionKinds.Action, action, isSet);
 
     internal ActionHooks<T> Of<T>(DecisionKinds kind, bool? isSet = null) where T : ActionEvent, new() =>
         Of<T>(kind, DecisionActions.None, isSet);
@@ -56,6 +56,10 @@ internal sealed class PluginActions(Func<string, IActionChannels> channels, Acti
     {
         foreach (IActionRoute route in RoutesOf(question))
             route.Ask(question);
+        // The server only asks about listeners when somebody wants it.
+        if (question.Action == DecisionActions.Voice
+            && routes.TryGetValue(new(DecisionKinds.Voice, DecisionActions.VoiceHeard, null), out IActionRoute? heard) && heard.HasSubscribers)
+            question.Detail = 1;
     }
 
     /// <summary>Tells the plugin in its next turn, when the game can be used.</summary>

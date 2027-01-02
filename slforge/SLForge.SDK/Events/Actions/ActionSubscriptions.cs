@@ -281,6 +281,49 @@ public sealed partial class ServerSubscriptions
     /// <summary>The end of the round. Refused, it goes on. See <see cref="RoundEnded"/>.</summary>
     public IDisposable RoundEnding(Action<RoundEndingEvent> handler, int priority = 0) =>
         events.Actions.Of<RoundEndingEvent>(DecisionKinds.RoundEnd).Before(handler, priority);
+
+    /// <summary>A command that somebody has typed, also one that does not exist.</summary>
+    public IDisposable ExecutingCommand(Action<CommandExecutingEvent> handler, int priority = 0) =>
+        events.Actions.Of<CommandExecutingEvent>(DecisionActions.Command).Before(handler, priority);
+    /// <summary>A command has run, with its answer.</summary>
+    public IDisposable ExecutedCommand(Action<CommandExecutedEvent> handler, int priority = 0) =>
+        events.Actions.Of<CommandExecutedEvent>(DecisionActions.CommandDone).After(handler, priority);
+
+    /// <summary>A ban for a user id or an address that has none.</summary>
+    public IDisposable IssuingBan(Action<BanIssuingEvent> handler, int priority = 0) =>
+        events.Actions.Of<BanIssuingEvent>(DecisionActions.BanIssue).Before(handler, priority);
+    public IDisposable IssuedBan(Action<BanIssuingEvent> handler, int priority = 0) =>
+        events.Actions.Of<BanIssuingEvent>(DecisionActions.BanIssue).After(handler, priority);
+
+    /// <summary>A ban in place of an older one.</summary>
+    public IDisposable UpdatingBan(Action<BanUpdatingEvent> handler, int priority = 0) =>
+        events.Actions.Of<BanUpdatingEvent>(DecisionActions.BanUpdate).Before(handler, priority);
+    public IDisposable UpdatedBan(Action<BanUpdatingEvent> handler, int priority = 0) =>
+        events.Actions.Of<BanUpdatingEvent>(DecisionActions.BanUpdate).After(handler, priority);
+
+    /// <summary>The end of a ban before its time.</summary>
+    public IDisposable RevokingBan(Action<BanRevokingEvent> handler, int priority = 0) =>
+        events.Actions.Of<BanRevokingEvent>(DecisionActions.BanRevoke).Before(handler, priority);
+    public IDisposable RevokedBan(Action<BanRevokingEvent> handler, int priority = 0) =>
+        events.Actions.Of<BanRevokingEvent>(DecisionActions.BanRevoke).After(handler, priority);
+
+    /// <summary>What brings the next wave closer, such as a kill or an escape.</summary>
+    public IDisposable CompletingObjective(Action<ObjectiveCompletingEvent> handler, int priority = 0) =>
+        events.Actions.Of<ObjectiveCompletingEvent>(DecisionActions.Objective).Before(handler, priority);
+    public IDisposable CompletedObjective(Action<ObjectiveCompletingEvent> handler, int priority = 0) =>
+        events.Actions.Of<ObjectiveCompletingEvent>(DecisionActions.Objective).After(handler, priority);
+
+    /// <summary>The influence of a faction.</summary>
+    public IDisposable ChangingInfluence(Action<InfluenceChangingEvent> handler, int priority = 0) =>
+        events.Actions.Of<InfluenceChangingEvent>(DecisionActions.Influence).Before(handler, priority);
+    public IDisposable ChangedInfluence(Action<InfluenceChangingEvent> handler, int priority = 0) =>
+        events.Actions.Of<InfluenceChangingEvent>(DecisionActions.Influence).After(handler, priority);
+
+    /// <summary>Enough influence for another wave.</summary>
+    public IDisposable ReachingMilestone(Action<MilestoneReachingEvent> handler, int priority = 0) =>
+        events.Actions.Of<MilestoneReachingEvent>(DecisionActions.Milestone).Before(handler, priority);
+    public IDisposable ReachedMilestone(Action<MilestoneReachingEvent> handler, int priority = 0) =>
+        events.Actions.Of<MilestoneReachingEvent>(DecisionActions.Milestone).After(handler, priority);
 }
 
 public sealed partial class CommunicationSubscriptions
@@ -290,6 +333,20 @@ public sealed partial class CommunicationSubscriptions
         events.Actions.Of<AnnouncementPlayingEvent>(DecisionActions.Announcement).Before(handler, priority);
     public IDisposable PlayedAnnouncement(Action<AnnouncementPlayingEvent> handler, int priority = 0) =>
         events.Actions.Of<AnnouncementPlayingEvent>(DecisionActions.Announcement).After(handler, priority);
+
+    /// <summary>A message in the chat of the staff.</summary>
+    public IDisposable SendingAdminChat(Action<AdminChatSendingEvent> handler, int priority = 0) =>
+        events.Actions.Of<AdminChatSendingEvent>(DecisionActions.AdminChat).Before(handler, priority);
+    public IDisposable SentAdminChat(Action<AdminChatSendingEvent> handler, int priority = 0) =>
+        events.Actions.Of<AdminChatSendingEvent>(DecisionActions.AdminChat).After(handler, priority);
+
+    /// <summary>A player speaks, up to 50 times a second. Answer fast. See <see cref="VoiceStartedTransmitting"/>.</summary>
+    public IDisposable SendingVoice(Action<VoiceSendingEvent> handler, int priority = 0) =>
+        events.Actions.Of<VoiceSendingEvent>(DecisionActions.Voice).Before(handler, priority);
+
+    /// <summary>The same once more for every listener, also those who would not hear it.</summary>
+    public IDisposable ReceivingVoice(Action<VoiceReceivingEvent> handler, int priority = 0) =>
+        events.Actions.Of<VoiceReceivingEvent>(DecisionActions.VoiceHeard).Before(handler, priority);
 }
 
 public sealed partial class ScpSubscriptions

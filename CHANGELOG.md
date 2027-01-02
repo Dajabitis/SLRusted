@@ -9,6 +9,8 @@
 
 - LabAPI plugins can use far more of `Player`, `Server`, `Round`, `Map`, doors, elevators, generators, Tesla gates, cameras, lockers, items, waves and decontamination, place toys, and keep data per player.
 - 28 more events, such as aiming, flipped coins, used toys, hazards, door locks, created pickups, SCP-914's results, and what changes in SCP-079, 096 and 106.
+- 27 events for commands, the admin chat, bans, voices, what brings the next wave closer, and a faction's influence. Plugins can refuse and change most of them.
+- SLForge plugins get the same: `ExecutingCommand`, `SendingAdminChat`, `IssuingBan`, `UpdatingBan`, `RevokingBan`, `CompletingObjective`, `ChangingInfluence` and `ReachingMilestone`, each with its event afterwards, and `SendingVoice` and `ReceivingVoice`.
 - The [README of the bridge](slforge/labapi/README.md) says what works.
 
 ## SCP-939, doors and items from the original's beta · unpublished, 2027-01-01
