@@ -26,7 +26,7 @@ DOTNET = [
     ("MonoMod", "MIT", HERE / "licenses/MonoMod.txt"),
     ("Mono.Cecil 0.11.6", "MIT", HERE / "licenses/Mono.Cecil.txt"),
     ("Iced", "MIT", HERE / "licenses/Iced.txt"),
-    ("YamlDotNet 11.0.1", "MIT", NUGET / "yamldotnet/11.0.1/LICENSE.txt"),
+    ("YamlDotNet 11.0.1 and 18.1.2", "MIT", NUGET / "yamldotnet/11.0.1/LICENSE.txt"),
 ]
 
 

@@ -145,7 +145,7 @@ public commands as admin-only. Use `RegisterAdmin`/`RegisterQueuedAdmin` from
 
 After changing files, restart the server for changes to the plugin host itself;
 use `slforge reload example.hello` to restart just this plugin's generation.
-Reload re-reads `settings.jsonc` and does not undo gameplay changes already made.
+Reload re-reads `settings.yml` and does not undo gameplay changes already made.
 `slforge unload example.hello` retires the generation and cancels its work.
 These facts come from the SDK/host source and operator documentation; the
 in-server command output was not exercised by this DX work.
@@ -172,5 +172,5 @@ in-server command output was not exercised by this DX work.
   the API version is `2`, and the entry type matches the declared class.
 - **Command does not run** — a built-in server command with the same name wins;
   check the name rules in [Commands](Commands.md).
-- **Configuration edits ignored** — `settings.jsonc` is read at activation. Save
+- **Configuration edits ignored** — `settings.yml` is read at activation. Save
   it, then reload the plugin.

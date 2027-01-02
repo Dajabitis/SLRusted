@@ -1,7 +1,7 @@
 # {{PLUGIN_NAME}} (Configuration template)
 
 This READY template derives from the real `Plugin<PluginSettings>` base. It loads
-`settings.jsonc` when the host provides a configuration directory, greets joining
+`settings.yml` when the host provides a configuration directory, greets joining
 players, and saves a new greeting from an admin command.
 
 ## Settings
@@ -15,7 +15,7 @@ players, and saves a new greeting from an admin command.
 
 The SDK creates this file with default values on first use and loads it before
 `OnPluginEnabled` runs. A missing configuration directory or an unreadable file
-falls back to defaults and logs an error. Property names in `settings.jsonc` match
+falls back to defaults and logs an error. Property names in `settings.yml` match
 the C# property names exactly.
 
 ## Commands

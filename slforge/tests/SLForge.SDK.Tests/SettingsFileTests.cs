@@ -20,30 +20,33 @@ internal static unsafe partial class Program
         public List<Role> Roles { get; set; } = [new() { Name = "vip" }];
         public Dictionary<string, Role> ByName { get; set; } = new() { ["Test"] = new() };
         public List<int> Empty { get; set; } = [];
+        public DayOfWeek Day { get; set; } = DayOfWeek.Monday;
+        public List<string> Odd { get; set; } = ["5", "yes", "it's: #1", "two\nlines", "😀 a", " b "];
     }
 
     const string WrittenSettings = """
-        {
-          // This is a comment
-          // in two lines
-          "Test": 123,
-          "Text": "Połączono \"z\" // {0}",
-          // Renamed
-          "other": null,
-          "Roles": [
-            {
-              // Its name
-              "Name": "vip"
-            }
-          ],
-          "ByName": {
-            "Test": {
-              // Its name
-              "Name": ""
-            }
-          },
-          "Empty": []
-        }
+        # This is a comment
+        # in two lines
+        test: 123
+        text: 'Połączono "z" // {0}'
+        # Renamed
+        other: null
+        roles:
+          # Its name
+          - name: vip
+        by_name:
+          Test:
+            # Its name
+            name: ''
+        empty: []
+        day: Monday
+        odd:
+          - '5'
+          - 'yes'
+          - 'it''s: #1'
+          - "two\nlines"
+          - '😀 a'
+          - ' b '
 
         """;
 
@@ -60,29 +63,56 @@ internal static unsafe partial class Program
     static void SettingsFileTests()
     {
         string directory = Path.Combine(Path.GetTempPath(), $"slforge-settings-{Guid.NewGuid():N}");
-        string file = Path.Combine(directory, "settings.jsonc"), old = Path.Combine(directory, "settings.json");
-        string kept = Path.Combine(directory, "settings.json.old");
+        string file = Path.Combine(directory, "settings.yml");
+        string json = Path.Combine(directory, "settings.json");
+        Settings Load() => SettingsFile.LoadOrCreate(directory, new Settings());
+        Settings From(string yaml)
+        {
+            File.WriteAllText(file, yaml);
+            return Load();
+        }
+        void Refused(string yaml, string why)
+        {
+            try { From(yaml); }
+            catch (InvalidDataException error)
+            {
+                Check(error.Message.Contains(why) && File.ReadAllText(file) == yaml, $"says \"{why}\", not \"{error.Message}\"");
+                return;
+            }
+            Check(false, $"refuses what has to say \"{why}\"");
+        }
         try
         {
-            Settings loaded = SettingsFile.LoadOrCreate(directory, new Settings());
-            Check(File.ReadAllText(file) == WrittenSettings, "descriptions become comments");
-            Check(loaded.Text == new Settings().Text && loaded.Roles[0].Name == "vip" && !File.Exists(kept), "what is written can be read");
+            Settings loaded = Load();
+            Check(File.ReadAllText(file) == WrittenSettings, $"descriptions become comments:\n{File.ReadAllText(file)}");
+            Check(loaded.Text == new Settings().Text && loaded.Roles[0].Name == "vip" && loaded.ByName["Test"].Name == ""
+                && loaded.Number is null && loaded.Day == DayOfWeek.Monday && loaded.Odd.SequenceEqual(new Settings().Odd), "what is written can be read");
+            SettingsFile.Write(directory, loaded);
+            Check(File.ReadAllText(file) == WrittenSettings, "and is written the same again");
 
-            File.WriteAllText(file, "{ /* mine */ \"Test\": 5, // five\n }");
-            loaded = SettingsFile.LoadOrCreate(directory, new Settings());
-            Check(loaded.Test == 5 && loaded.Text == new Settings().Text, "comments and a last comma are fine, and what is missing keeps its default");
+            loaded = From("# mine\ntest: 5 # five\ntext: 007\nother: +08\nday: 2\nroles: [{name: a}, {name: b}]\n");
+            Check(loaded is { Test: 5, Text: "007", Number: 8, Day: DayOfWeek.Tuesday } && loaded.Roles[1].Name == "b", "text and numbers go by the class");
+            Check(loaded.Odd.Count == new Settings().Odd.Count, "what is missing keeps its default");
+            Check(From("# nothing\n").Test == 123 && From("text:\n").Text == "", "an empty file, and an empty text");
+
+            Refused("day: Monday\ntest: many\n", "line 2: 'many' does not fit test");
+            Refused("roles:\n  - name: a\n    name: b\n", "line 3: name is there twice");
+            Refused("test: 1\n  text: a\n", "line 2: ");
+            Refused("text: &a b\nodd: [*a]\n", "line 2: aliases");
+            Refused("odd: " + new string('[', 100) + new string(']', 100), "line 1: this is too deep");
 
             File.Delete(file);
-            File.WriteAllText(old, "{ broken");
-            Expect<System.Text.Json.JsonException>(() => SettingsFile.LoadOrCreate(directory, new Settings()));
-            Check(File.ReadAllText(old) == "{ broken" && !File.Exists(file), "older settings that cannot be read stay as they are");
-            const string Older = "{\"Test\": 7}";
-            File.WriteAllText(old, Older);
-            loaded = SettingsFile.LoadOrCreate(directory, new Settings());
-            Check(loaded.Test == 7 && File.ReadAllText(file).Contains("// This is a comment"), "older settings are taken over");
-            Check(!File.Exists(old) && File.ReadAllText(kept) == Older, "the older file is kept");
-            File.WriteAllText(old, "{\"Test\": 8}");
-            Check(SettingsFile.LoadOrCreate(directory, new Settings()).Test == 7 && File.Exists(old), "the new file counts once it is there");
+            File.WriteAllText(json, "{ broken");
+            Expect<System.Text.Json.JsonException>(() => Load());
+            Check(File.ReadAllText(json) == "{ broken" && !File.Exists(file), "older settings that cannot be read stay as they are");
+            const string Older = "{ \"Test\": 7, \"Day\": 3, \"ByName\": { \"A\": { \"Name\": \"b\" } } }";
+            File.WriteAllText(json, Older);
+            loaded = Load();
+            Check(loaded is { Test: 7, Day: DayOfWeek.Wednesday } && loaded.ByName["A"].Name == "b" && Load().Test == 7
+                && File.ReadAllText(file).StartsWith("# This is a comment"), "older settings are taken over");
+            Check(!File.Exists(json) && File.ReadAllText($"{json}.old") == Older, "the older file is kept");
+            File.WriteAllText(json, "{\"Test\": 8}");
+            Check(Load().Test == 7 && File.Exists(json), "the new file counts once it is there");
             Check(Directory.GetFiles(directory, "*.tmp").Length == 0, "no temporary file is left");
         }
         finally { Directory.Delete(directory, true); }

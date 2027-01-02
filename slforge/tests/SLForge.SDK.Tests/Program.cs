@@ -868,7 +868,7 @@ internal static unsafe partial class Program
         var configPlugin = new ConfigPlugin { ConfigurationDirectory = directory };
             configPlugin.OnEnabled();
             Check(configPlugin.EnabledHook && configPlugin.Config.Value == 3, "Plugin<TConfig> loads defaults");
-            Check(File.Exists(Path.Combine(directory, "settings.jsonc")), "Plugin<TConfig> creates settings file");
+            Check(File.Exists(Path.Combine(directory, "settings.yml")), "Plugin<TConfig> creates settings file");
             configPlugin.Config.Value = 9;
             configPlugin.SaveConfig();
             var reloaded = new ConfigPlugin { ConfigurationDirectory = directory };

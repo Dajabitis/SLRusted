@@ -10,4 +10,8 @@
     <AssemblyVersion>2.0.0.0</AssemblyVersion>
     <FileVersion>2.0.0.0</FileVersion>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- For the settings of plugins. It stays out of their builds, as they may bring another version; the host ships it. -->
+    <PackageReference Include="YamlDotNet" Version="18.1.2" PrivateAssets="all" />
+  </ItemGroup>
 </Project>

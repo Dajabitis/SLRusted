@@ -15,6 +15,8 @@
     <ProjectReference Include="../SLForge.Host.Loader/SLForge.Host.Loader.csproj" />
     <ProjectReference Include="../SLForge.Host.Packages/SLForge.Host.Packages.csproj" />
     <ProjectReference Include="../../SLForge.SDK/SLForge.SDK.csproj" />
+    <!-- The SDK reads settings with it. The same version as there. -->
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
     <!-- Opt-in NextGen BeforeDamage pre-phase bridge (SLFORGE_NEXTGEN_BEFORE_DAMAGE); proposal-only. -->
     <ProjectReference Include="../../nextgen/SLForge.NextGen.Runtime/SLForge.NextGen.Runtime.csproj" />
   </ItemGroup>

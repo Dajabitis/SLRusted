@@ -12,10 +12,11 @@
 
 - SLForge plugins can ask `Paths` for the folders of SLForge, the plugins, their settings and their data.
 
-## Comments in the settings of SLForge plugins · unpublished, 2027-01-02
+## The settings of SLForge plugins are YAML · unpublished, 2027-01-02
 
-- The settings of SLForge plugins are in `settings.jsonc` now, which is JSON with comments. What the plugin's author writes in `[Description]` stands above each option.
-- An older `settings.json` is taken over by itself and stays as `settings.json.old`.
+- The settings of SLForge plugins are in `settings.yml` now. What the plugin's author writes in `[Description]` stands as a comment above each option, and `CheckMinutes` is `check_minutes`.
+- An older `settings.json` is taken over by itself and stays as `settings.json.old`. A `settings.jsonc`, which only Nightly had for a day, is not: copy what you have changed by hand.
+- When a file has a mistake, the console says in which line.
 
 ## The data folder knows its version · unpublished, 2027-01-02
 

@@ -19,7 +19,7 @@ keeps gameplay logic and replaces the integration plumbing.
 |---|---|---|
 | Plugin class auto-discovered by the framework | `plugin.json` (API 2) + `Plugin` or `Plugin<TConfig>` | Explicit entry assembly, CLR entry type and unique ID. See [Packaging](Packaging.md). |
 | Framework API-version requirement | `apiVersion: 2` host contract | The manifest gates the managed API version. There is no per-plugin minimum host-version field; match the server/SDK revision at deployment. |
-| YAML configuration with comments | `settings.jsonc` via `Plugin<TConfig>` | Manual YAML → JSONC conversion; `[Description]` becomes a comment here too. System.Text.Json rules apply. |
+| YAML configuration with comments | `settings.yml` via `Plugin<TConfig>` | YAML with `snake_case` names and `[Description]` as comments here too. System.Text.Json rules apply. |
 | Static event handlers | Instance `Events.Player/Server/Inventory/Firearm/Facility/Scp/Communication/Effect.*` | Subscribe in enable; all subscriptions belong to the generation and disappear at unload. |
 | Event handler priority | `priority` parameter per subscription | Higher first; ties keep registration order. |
 | `IsAllowed = false` / cancel | `Cancel()` / `IsAllowed = false` on pre-events | Staged and sticky. A later handler cannot undo another handler's cancel. |

@@ -4,8 +4,8 @@
 > [`Plugin.cs`](../../slforge/SLForge.SDK/Plugin/Plugin.cs). Load/save failure
 > handling and atomic writes are STATIC VERIFIED, not RUNTIME VERIFIED.
 
-Managed plugins use a typed configuration in JSONC, which is JSON with comments, via `Plugin<TConfig>`. The host
-provides a per-plugin configuration directory; `settings.jsonc` lives directly in
+Managed plugins use a typed configuration in YAML via `Plugin<TConfig>`. The host
+provides a per-plugin configuration directory; `settings.yml` lives directly in
 it and is scoped to the server instance and plugin directory. The host assigns
 the directory at activation; the SDK
 [`Plugin.cs`](../../slforge/SLForge.SDK/Plugin/Plugin.cs) uses
@@ -38,23 +38,29 @@ public sealed class HelloPlugin : Plugin<HelloConfig>
   `OnPluginEnabled`. Do not override `OnEnabled`.
 - `Config` is a public property holding the loaded instance. It is replaced only
   at activation.
-- A `[Description]` becomes a comment above the property in the file. Comments and a comma after the last
-  property are fine when the file is read.
-- The SDK saves and loads with `System.Text.Json`. Property names use
-  the default serializer naming; use the standard `System.Text.Json` attributes
-  (for example `[JsonPropertyName]`) if you need different names. There is no
-  custom converter pipeline in `Plugin<TConfig>`.
+- A `[Description]` becomes a comment above the property in the file:
+
+  ```yaml
+  # Said to everybody who joins
+  greeting: Hello
+  interval_seconds: 30
+  ```
+
+- `IntervalSeconds` is `interval_seconds` in the file. Enums are written by name; a number is read too.
+- YAML is only how the file looks. `System.Text.Json` matches it to the class, so its attributes work, for
+  example `[JsonPropertyName]` for another name. There is no custom converter pipeline in `Plugin<TConfig>`.
+- Aliases (`*name`) and more than one document in the file are refused.
 
 ## Load behaviour
 
 `LoadOrCreateConfig(new TConfig())`:
 
-1. If `settings.jsonc` does not exist but a `settings.json` from before does, takes it
+1. If `settings.yml` does not exist but a `settings.json` from before does, takes it
    over and keeps the old file as `settings.json.old`. If neither exists, writes the supplied defaults using the
-   SDK's indented JSON writer. (It does **not** pre-create an empty file.)
+   SDK's YAML writer. (It does **not** pre-create an empty file.)
 2. Reads and deserializes the file.
 3. If reading or deserialization fails, or the deserialized value is `null`, the
-   typed loader logs
+   typed loader logs, with the line of the mistake,
    `Failed to load configuration, using defaults: <message>` and uses a fresh
    `TConfig` with property initializers.
 4. An existing invalid file is not repaired during load. It remains on disk until
@@ -69,15 +75,15 @@ missing configuration directory); only the typed loader converts errors into
 defaults.
 
 Defaults are written to disk only for a **missing** file. When an existing file
-omits a member, System.Text.Json constructs `TConfig` (running its parameterless
+omits a member, or is empty, System.Text.Json constructs `TConfig` (running its parameterless
 constructor and property initializers) and leaves the omitted member at that
 initialized value; it does not reset the member to a type default. An explicit
-JSON `null` overwrites the initializer value. Add `required` members or explicit
+`null` overwrites the initializer value. A text with nothing behind the colon is an empty text. Add `required` members or explicit
 nullable handling if absence must be detected.
 
 ## Saving
 
-`SaveConfig()` serializes the current `Config` and writes `settings.jsonc`. It is
+`SaveConfig()` serializes the current `Config` and writes `settings.yml`. It is
 explicit — the SDK does not watch the file or auto-save your changes. Comments that
 somebody has added to the file are lost; those from `[Description]` are written again.
 
@@ -96,13 +102,13 @@ SaveConfig();
 
 ## Reloading
 
-The host does not hot-reload `settings.jsonc`. To apply an edited file, reload the
+The host does not hot-reload `settings.yml`. To apply an edited file, reload the
 plugin (a new generation with a new instance, which reads the file at
 activation). State not persisted by your plugin is lost.
 
 ## Directories
 
-- `ConfigurationDirectory` — where `settings.jsonc` lives. Use this for
+- `ConfigurationDirectory` — where `settings.yml` lives. Use this for
   configuration.
 - `DataDirectory` — separate per-plugin data location for your own persisted
   state. Use it rather than deriving paths from the assembly location or the
@@ -130,9 +136,9 @@ the concrete path; do not hard-code it in a plugin.
 
 - Keep `Config` immutable in practice: load once, save explicitly when the operator
   changes something.
-- Prefer small, JSON-friendly types (primitives, strings, lists, nested classes)
+- Prefer small, simple types (primitives, strings, lists, nested classes)
   over live game objects.
-- Validate on use; deserialization accepts JSON the model can represent even when
+- Validate on use; deserialization accepts whatever the model can represent even when
   the value is not meaningful for your plugin.
 - Never store secrets in shipped defaults; configuration lives on the server's
   disk and may be shared in support bundles.

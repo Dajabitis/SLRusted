@@ -3,7 +3,7 @@ using SLForge.SDK.Plugin;
 
 namespace {{ROOT_NAMESPACE}};
 
-/// <summary>Serialized to settings.jsonc when a configuration directory is available.</summary>
+/// <summary>Serialized to settings.yml when a configuration directory is available.</summary>
 public sealed class PluginSettings
 {
     public bool GreetingEnabled { get; set; } = true;
@@ -40,7 +40,7 @@ public sealed class {{ENTRY_TYPE}} : Plugin<PluginSettings>
             Config.WelcomeMessage = message;
             Config.GreetingEnabled = true;
             SaveConfig();
-            Log.Info("Greeting saved to settings.jsonc.");
+            Log.Info("Greeting saved to settings.yml.");
         });
 
         Commands.RegisterPublic("greeting", _ =>

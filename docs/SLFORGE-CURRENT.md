@@ -176,7 +176,7 @@ and other archives, such as `.rar` and `.7z`, are refused with a hint to use `.z
 - `Plugin` lifecycle hooks run serially on the host owner thread: construction, `Context`
   attachment, `OnEnabled`/`OnPluginEnabled`, event handlers, owner-work callbacks, command
   handlers, timers and `OnDisabled`. Accessing `Context` before activation throws.
-- `Plugin<TConfig>` loads `settings.jsonc` from the scoped configuration directory before
+- `Plugin<TConfig>` loads `settings.yml` from the scoped configuration directory before
   `OnPluginEnabled`. Missing files are created from defaults; unreadable/invalid settings log an
   error and fall back to defaults. `SaveConfig()` explicitly persists current values.
 - Event handlers and owner-work callbacks run on the owner thread. Keep callbacks synchronous;

@@ -171,12 +171,12 @@ public abstract partial class Plugin
 
     internal void Defer(Action action) => OwnerWork.Post(action);
 
-    /// <summary>Reads settings.jsonc, writing the supplied defaults only on first use. A
+    /// <summary>Reads settings.yml, writing the supplied defaults only on first use. A
     /// <see cref="System.ComponentModel.DescriptionAttribute"/> on a property becomes a comment above it. An older
     /// settings.json is taken over and stays as settings.json.old.</summary>
     protected T LoadOrCreateConfig<T>(T defaults) where T : class => SettingsFile.LoadOrCreate(SettingsDirectory, defaults);
 
-    /// <summary>Writes the given value as settings.jsonc in the configuration folder. Comments that somebody has added
+    /// <summary>Writes the given value as settings.yml in the configuration folder. Comments that somebody has added
     /// to the file are lost.</summary>
     protected void SaveConfigFile<T>(T value) where T : class => SettingsFile.Write(SettingsDirectory, value);
 
@@ -282,8 +282,8 @@ public abstract partial class Plugin
 }
 
 /// <summary>
-/// Plugin with a typed configuration in JSON with comments. The host loads <see cref="Config"/> from
-/// settings.jsonc (creating defaults on first use) before <see cref="OnPluginEnabled"/>
+/// Plugin with a typed configuration in YAML. The host loads <see cref="Config"/> from
+/// settings.yml (creating defaults on first use) before <see cref="OnPluginEnabled"/>
 /// runs; a missing configuration directory silently falls back to defaults, while an
 /// unreadable file or read/write/deserialization failure falls back to defaults with a
 /// logged error.
@@ -313,7 +313,7 @@ public abstract class Plugin<TConfig> : Plugin where TConfig : class, new()
         }
     }
 
-    /// <summary>Writes the current <see cref="Config"/> to settings.jsonc.</summary>
+    /// <summary>Writes the current <see cref="Config"/> to settings.yml.</summary>
     public void SaveConfig() => SaveConfigFile(Config);
 }
 
