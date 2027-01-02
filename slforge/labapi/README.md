@@ -128,9 +128,16 @@ Every other event comes after the fact.
 - `PreAuthenticated` comes with the join, not before it. `ValidatedVisibility` is asked ten times a second;
   who is not visible looks like a spectator to that player, but is still heard.
 
-Not yet: the other events, such as voice messages, bans by address, commands and objectives, a firearm's other modules, the Server-specific tab.
-`ReceivingVoiceMessage` and `NetworkServer.OnErrorEvent` can be subscribed to but never come, which the console
-says at start.
+Some of what is asked differs from the game:
+
+- `CommandExecuting`: of a command of the server, plugins only see the name. `Command` can be set to another one, `Sender` cannot.
+- `BanUpdating` comes alone, without the events of the old and the new ban. A ban that runs out has none.
+- `SendingVoiceMessage` and `ReceivingVoiceMessage` come up to 50 times a second for each speaker, the second one also
+  for each listener. Channel and sound can be changed, the speaker cannot.
+- `ObjectiveEvents`: `Player` cannot be changed.
+
+Not yet: the other events, such as those of SCP-914's single items and SCP-127, a firearm's other modules, the Server-specific tab.
+`NetworkServer.OnErrorEvent` can be subscribed to but never comes, which the console says at start.
 
 The weight of a pickup changes how long picking it up takes, not how it falls. The server always makes an
 attachment code valid. In events that hold an action, a firearm shows its state of the last frame.

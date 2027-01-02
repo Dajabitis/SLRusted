@@ -2,11 +2,14 @@
 
 use std::collections::HashMap;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use mirror_proto::{NetworkReader, NetworkWriter, message_id, pack};
 use sl_net::ConnectionId;
 
 use crate::fpc::{read_player_id, write_player_id};
 use crate::roles::{is_human, is_scp, role};
+use crate::session::plugins::decisions::{Asker, Subject, action};
 
 pub const MESSAGE: &str = "VoiceChat.Networking.VoiceMessage";
 pub const GROUP_MUTE: &str = "PlayerRoles.Voice.VoiceChatReceivePrefs+GroupMuteFlagsMessage";
@@ -118,6 +121,24 @@ pub enum Channel {
 }
 
 impl Channel {
+    /// Any but `None`, also those that no client may ask for.
+    fn any(value: u8) -> Option<Self> {
+        [
+            Self::Proximity,
+            Self::Radio,
+            Self::ScpChat,
+            Self::Spectator,
+            Self::RoundSummary,
+            Self::Intercom,
+            Self::Mimicry,
+            Self::Scp1576,
+            Self::PreGameLobby,
+            Self::Scp1507,
+        ]
+        .into_iter()
+        .find(|channel| *channel as u8 == value)
+    }
+
     fn client(value: u8) -> Option<Self> {
         [
             Self::Proximity,
@@ -172,6 +193,61 @@ impl<'a> Frame<'a> {
             .write_bytes(self.opus);
         pack(message_id(MESSAGE), w.as_bytes())
     }
+}
+
+/// The channel and, when a plugin has changed it, the sound.
+type Heard = (Option<Channel>, Option<Vec<u8>>);
+
+/// `None` when a plugin refuses. Sound that no frame can hold counts as refused too.
+fn ask(asker: &Asker, player: u32, subject: Subject, opus: &[u8]) -> Option<(Heard, i32)> {
+    let text = BASE64.encode(opus);
+    let answer = asker.ask_voice(player, subject, text.clone())?;
+    let channel = u8::try_from(answer.subject.item)
+        .ok()
+        .and_then(Channel::any);
+    let sound = if answer.effect == text {
+        None
+    } else {
+        let sound = BASE64.decode(answer.effect.as_bytes()).ok()?;
+        if sound.is_empty() || sound.len() > MAX_FRAME {
+            return None;
+        }
+        Some(sound)
+    };
+    Some(((channel, sound), answer.subject.detail))
+}
+
+/// `PlayerEvents.SendingVoiceMessage`: what is sent, and whether the plugin wants to hear of every
+/// listener.
+pub(crate) fn ask_speaker(
+    asker: &Asker,
+    speaker: u32,
+    channel: Channel,
+    opus: &[u8],
+) -> Option<(Channel, Option<Vec<u8>>, bool)> {
+    let subject = Subject {
+        item: channel as i32,
+        action: action::VOICE,
+        ..Subject::default()
+    };
+    let ((channel, sound), detail) = ask(asker, speaker, subject, opus)?;
+    Some((channel?, sound, detail != 0))
+}
+
+/// `PlayerEvents.ReceivingVoiceMessage` of one listener.
+pub(crate) fn ask_listener(
+    asker: &Asker,
+    (speaker, listener): (u32, u32),
+    channel: Option<Channel>,
+    opus: &[u8],
+) -> Option<Heard> {
+    let subject = Subject {
+        net_id: listener,
+        item: channel.map_or(0, |channel| channel as i32),
+        action: action::VOICE_HEARD,
+        ..Subject::default()
+    };
+    ask(asker, speaker, subject, opus).map(|(heard, _)| heard)
 }
 
 pub fn radio_position(player_id: i32, waypoint: u8) -> Vec<u8> {

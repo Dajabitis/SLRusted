@@ -12,6 +12,12 @@ namespace LabApi.Events.Arguments.Interfaces
         bool IsAllowed { get; set; }
     }
 
+    public interface IObjectiveEvent
+    {
+        Player Player { get; }
+        PlayerRoles.Faction Faction { get; }
+    }
+
     /// <summary>A player uses something that may need a keycard.</summary>
     internal interface IAccessEvent : IPlayerEvent, ICancellableEvent
     {

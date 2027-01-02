@@ -154,7 +154,14 @@ impl Wave {
         }
     }
 
-    fn faction_id(self) -> u8 {
+    /// `PlayerRoles.Faction`; only these two have waves.
+    pub(crate) fn for_faction(faction: i32) -> Option<Self> {
+        [Self::Ntf, Self::Chaos]
+            .into_iter()
+            .find(|wave| i32::from(wave.faction_id()) == faction)
+    }
+
+    pub(crate) fn faction_id(self) -> u8 {
         // PlayerRoles.Faction.FoundationStaff / FoundationEnemy.
         match self.primary() {
             Self::Ntf => 1,
@@ -702,19 +709,36 @@ impl Waves {
 
     /// The implemented objectives advance one side's timer and award influence milestones.
     pub fn reward(&mut self, wave: Wave, seconds: f64, influence: f32) {
+        self.reduce_timer(wave, seconds);
+        self.reach_influence(wave, self.influence(wave) + influence, |_, _| true);
+    }
+
+    /// `WaveManager.AdvanceTimer` of an objective.
+    pub fn reduce_timer(&mut self, wave: Wave, seconds: f64) {
+        let clock = &mut self.clocks[wave.primary() as usize];
+        if !wave.is_mini() && !clock.force_paused {
+            clock.elapsed += seconds;
+            self.dirty = true;
+        }
+    }
+
+    /// `FactionInfluenceManager.Set` and the milestones that follow. `allows` hears of each one's
+    /// influence and number; a refused one is asked about again when the influence changes.
+    pub fn reach_influence(
+        &mut self,
+        wave: Wave,
+        influence: f32,
+        mut allows: impl FnMut(f32, usize) -> bool,
+    ) {
         if wave.is_mini() {
             return;
         }
-        let wave = wave.primary();
         let clock = &mut self.clocks[wave as usize];
-        if !clock.force_paused {
-            clock.elapsed += seconds;
-        }
-        clock.influence += influence;
+        clock.influence = influence;
         while self.extra_tokens > 0
             && MILESTONES
                 .get(clock.milestone)
-                .is_some_and(|t| *t <= clock.influence)
+                .is_some_and(|t| *t <= clock.influence && allows(*t, clock.milestone))
         {
             clock.milestone += 1;
             clock.tokens += 1;

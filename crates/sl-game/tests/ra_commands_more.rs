@@ -18,9 +18,10 @@ mod scp_fixtures;
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use mirror_proto::{Message, NetworkReader, unbatch, unpack};
+use sl_admin::BanType;
 use sl_admin::permissions::{PermissionsHandler, perm};
 use sl_console::query::{ClientFlags, QueryClientId};
 use sl_game::admin::{
@@ -31,6 +32,7 @@ use sl_game::doors::Doors;
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::roles::role;
+use sl_game::session::plugins::decisions::{Question, action, listen};
 use sl_game::session::{Session, SessionConfig};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use sl_game::subroutines::{SUBROUTINE_MESSAGE, SubroutineMessage};
@@ -5385,4 +5387,133 @@ fn pb2_doortp_checkpoint_a_and_b_reach_distinct_generated_doors() {
             );
         }
     }
+}
+
+/// What a plugin is asked about, as `(action, player, item, detail, text)`.
+type Asked = Arc<Mutex<Vec<(u8, u32, i32, i32, String)>>>;
+
+impl Fixture {
+    fn judge(&mut self, judge: impl Fn(&mut Question) + Send + Sync + 'static) -> Asked {
+        let asked = Asked::default();
+        let list = asked.clone();
+        self.session.plugin_listen(listen::ACTION);
+        self.session.set_plugin_judge(Some(Arc::new(move |q| {
+            let text = q.effect.to_string();
+            let subject = q.subject;
+            let entry = (
+                subject.action,
+                q.player_net_id,
+                subject.item,
+                subject.detail,
+                text,
+            );
+            list.lock().unwrap().push(entry);
+            judge(q);
+        })));
+        asked
+    }
+}
+
+/// `ServerEvents.CommandExecuting` and `CommandExecuted`.
+#[test]
+fn plugins_refuse_and_change_commands_and_their_answers() {
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
+    let player = f.players.get(1).unwrap().net_id;
+    let asked = f.judge(|q| match q.subject.action {
+        action::COMMAND if q.effect.starts_with("stop") => q.allowed = false,
+        action::COMMAND if q.effect.starts_with("hello") => {
+            q.effect = "ban\u{1f}one".into();
+        }
+        action::COMMAND_DONE => {
+            assert_eq!(q.subject.detail, 0);
+            let (words, _) = q.effect.split_once('\u{1e}').unwrap();
+            q.effect = format!("{words}\u{1e}changed").into();
+        }
+        _ => {}
+    });
+    let sender = Sender::Player(1);
+    assert_eq!(f.run(&sender, "stop now", 1.0), None);
+    assert_eq!(f.run(&sender, "hello", 1.0).as_deref(), Some("changed"));
+    let unknown = f.run(&sender, "nosuch", 1.0);
+    assert_eq!(unknown.as_deref(), Some("Unknown command!"));
+    let asked = asked.lock().unwrap();
+    let (words, found): (Vec<_>, Vec<_>) = asked
+        .iter()
+        .filter(|entry| entry.0 == action::COMMAND)
+        .map(|entry| {
+            assert_eq!((entry.1, entry.2), (player, 1), "Remote Admin");
+            (entry.4.as_str(), entry.3)
+        })
+        .unzip();
+    assert_eq!(words, ["stop\u{1f}now", "hello", "nosuch"]);
+    assert_eq!(found, [1, 1, 0]);
+    let done: Vec<_> = asked
+        .iter()
+        .filter(|e| e.0 == action::COMMAND_DONE)
+        .collect();
+    assert_eq!(done.len(), 1, "an unknown command never ran");
+    assert!(done[0].4.starts_with("ban\u{1f}one\u{1e}To execute"));
+}
+
+/// `ServerEvents.SendingAdminChat`.
+#[test]
+fn plugins_refuse_and_change_the_admin_chat() {
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
+    f.judge(|q| {
+        if q.subject.action == action::ADMIN_CHAT {
+            q.allowed = q.effect != "secret";
+            q.effect = "changed".into();
+        }
+    });
+    assert_eq!(f.console("@secret"), Vec::<String>::new());
+    let shown = f.console("@hello");
+    assert!(
+        shown.iter().any(|line| line.ends_with("] changed")),
+        "{shown:?}"
+    );
+}
+
+/// `ServerEvents.BanIssuing`, `BanUpdating` and `BanRevoking`.
+#[test]
+fn plugins_refuse_and_change_bans() {
+    let Some(mut f) = fixture() else {
+        strict_fixture_missing!();
+        return;
+    };
+    let asked = f.judge(|q| match q.subject.action {
+        action::BAN_ISSUE if q.effect.contains("mercy") => q.allowed = false,
+        action::BAN_ISSUE => q.effect = q.effect.replace("first", "changed").into(),
+        action::BAN_REVOKE => q.allowed = !q.effect.contains("forever"),
+        _ => {}
+    });
+    let reason = |f: &Fixture, id: &str| {
+        let ban = f.data.bans.get_ban(id, BanType::UserId).unwrap();
+        ban.map(|ban| ban.reason)
+    };
+    f.run(&Sender::Console, "oban 1@steam 1d mercy", 1.0);
+    assert_eq!(reason(&f, "1@steam"), None);
+    f.run(&Sender::Console, "oban 1@steam 1d first", 1.0);
+    assert_eq!(reason(&f, "1@steam").as_deref(), Some("changed"));
+    f.run(&Sender::Console, "oban 1@steam 1d forever", 1.0);
+    assert_eq!(reason(&f, "1@steam").as_deref(), Some("forever"));
+    f.run(&Sender::Console, "unban id 1@steam", 1.0);
+    assert!(reason(&f, "1@steam").is_some(), "the plugin keeps it");
+    f.session.plugin_listen(0);
+    f.run(&Sender::Console, "unban id 1@steam", 1.0);
+    assert_eq!(reason(&f, "1@steam"), None);
+
+    let asked = asked.lock().unwrap();
+    let of = |kind| asked.iter().filter(move |entry| entry.0 == kind);
+    assert_eq!(of(action::BAN_ISSUE).count(), 2);
+    assert_eq!(of(action::BAN_REVOKE).count(), 1);
+    let updates: Vec<_> = of(action::BAN_UPDATE).collect();
+    assert_eq!(updates.len(), 1);
+    let (new, old) = updates[0].4.split_once('\n').unwrap();
+    assert!(new.contains(";forever;") && old.contains(";changed;"));
 }

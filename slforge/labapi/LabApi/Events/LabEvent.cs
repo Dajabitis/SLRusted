@@ -119,6 +119,7 @@ namespace LabApi.Events.Attributes
 
 namespace LabApi.Events.Handlers
 {
+    using Arguments.ObjectiveEvents;
     using Arguments.PlayerEvents;
     using Arguments.Scp0492Events;
     using Arguments.ScpEvents;
@@ -141,7 +142,8 @@ namespace LabApi.Events.Handlers
         public static LabEvent<PlayerPreAuthenticatedEventArgs> PreAuthenticated = new();
         public static LabAsyncEvent<PlayerAuthenticatingEventArgs> Authenticating = new();
         public static LabEvent<PlayerValidatedVisibilityEventArgs> ValidatedVisibility = new();
-        [UnityEngine.NotYet] public static LabEvent<PlayerReceivingVoiceMessageEventArgs> ReceivingVoiceMessage = new();
+        public static LabEvent<PlayerReceivingVoiceMessageEventArgs> ReceivingVoiceMessage = new();
+        public static LabEvent<PlayerSendingVoiceMessageEventArgs> SendingVoiceMessage = new();
         public static LabEvent<PlayerChangedRoleEventArgs> ChangedRole = new();
         public static LabEvent<PlayerSpawnedEventArgs> Spawned = new();
         public static LabEvent<PlayerInteractingDoorEventArgs> InteractingDoor = new();
@@ -283,6 +285,19 @@ namespace LabApi.Events.Handlers
         public static LabEvent<ModifiedFactionInfluenceEventArgs> ModifiedFactionInfluence = new();
         public static LabEvent<WaveTeamSelectedEventArgs> WaveTeamSelected = new();
         public static LabEvent<CassieQueuedAnnouncementEventArgs> CassieQueuedAnnouncement = new();
+        public static LabEvent<CommandExecutingEventArgs> CommandExecuting = new();
+        public static LabEvent<CommandExecutedEventArgs> CommandExecuted = new();
+        public static LabEvent<SendingAdminChatEventArgs> SendingAdminChat = new();
+        public static LabEvent<SentAdminChatEventArgs> SentAdminChat = new();
+        public static LabEvent<BanIssuingEventArgs> BanIssuing = new();
+        public static LabEvent<BanIssuedEventArgs> BanIssued = new();
+        public static LabEvent<BanUpdatingEventArgs> BanUpdating = new();
+        public static LabEvent<BanUpdatedEventArgs> BanUpdated = new();
+        public static LabEvent<BanRevokingEventArgs> BanRevoking = new();
+        public static LabEvent<BanRevokedEventArgs> BanRevoked = new();
+        public static LabEvent<ModifyingFactionInfluenceEventArgs> ModifyingFactionInfluence = new();
+        public static LabEvent<AchievingMilestoneEventArgs> AchievingMilestone = new();
+        public static LabEvent<AchievedMilestoneEventArgs> AchievedMilestone = new();
     }
 
     public static class Scp096Events
@@ -408,6 +423,23 @@ namespace LabApi.Events.Handlers
         public static LabEvent<Scp0492ConsumedCorpseEventArgs> ConsumedCorpse = new();
     }
 
+    /// <summary>What brings a faction's next wave closer. The general events come after the one that says what it was.</summary>
+    public static class ObjectiveEvents
+    {
+        public static LabEvent<ObjectiveCompletingBaseEventArgs> Completing = new();
+        public static LabEvent<ObjectiveCompletedBaseEventArgs> Completed = new();
+        public static LabEvent<EnemyKillingObjectiveEventArgs> KillingEnemyCompleting = new();
+        public static LabEvent<EnemyKilledObjectiveEventArgs> KilledEnemyCompleted = new();
+        public static LabEvent<EscapingObjectiveEventArgs> EscapingCompleting = new();
+        public static LabEvent<EscapedObjectiveEventArgs> EscapedCompleted = new();
+        public static LabEvent<GeneratorActivatingObjectiveEventArgs> ActivatingGeneratorCompleting = new();
+        public static LabEvent<GeneratorActivatedObjectiveEventArgs> ActivatedGeneratorCompleted = new();
+        public static LabEvent<ScpDamagingObjectiveEventArgs> DamagingScpCompleting = new();
+        public static LabEvent<ScpDamagedObjectiveEventArgs> DamagedScpCompleted = new();
+        public static LabEvent<ScpItemPickingObjectiveEventArgs> PickingScpItemCompleting = new();
+        public static LabEvent<ScpItemPickedObjectiveEventArgs> PickedScpItemCompleted = new();
+    }
+
     internal static class AllEvents
     {
         public static readonly Type[] Groups =
@@ -415,7 +447,7 @@ namespace LabApi.Events.Handlers
             typeof(PlayerEvents), typeof(ServerEvents), typeof(WarheadEvents), typeof(Scp049Events), typeof(Scp096Events), typeof(Scp914Events),
             typeof(Scp079Events), typeof(Scp106Events), typeof(Scp173Events), typeof(Scp939Events), typeof(Scp3114Events),
             typeof(Scp0492Events),
-            typeof(ScpEvents),
+            typeof(ScpEvents), typeof(ObjectiveEvents),
         ];
 
         /// <summary>Forgets every handler.</summary>

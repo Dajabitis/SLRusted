@@ -130,7 +130,7 @@ fn ban(ctx: &mut Ctx, trigger: &Trigger) {
             &issuer,
             ctx.utc,
         );
-        match ctx.data.bans.issue_ban(details, sl_admin::BanType::Ip) {
+        match ctx.issue_ban(details, sl_admin::BanType::Ip) {
             Ok(true) => written = true,
             Ok(false) => {}
             Err(e) => ctx.log(format!("Failed to write the IP ban: {e}")),
@@ -147,7 +147,7 @@ fn ban(ctx: &mut Ctx, trigger: &Trigger) {
             &issuer,
             ctx.utc,
         );
-        match ctx.data.bans.issue_ban(details, sl_admin::BanType::UserId) {
+        match ctx.issue_ban(details, sl_admin::BanType::UserId) {
             Ok(true) => written = true,
             Ok(false) => {}
             Err(e) => ctx.log(format!("Failed to write the user id ban: {e}")),

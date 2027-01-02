@@ -1,5 +1,8 @@
 namespace LabApi.Features.Enums;
 
+/// <summary>Where a command was typed.</summary>
+public enum CommandType { Console, RemoteAdmin, Client }
+
 [Flags]
 public enum PlayerSearchFlags
 {

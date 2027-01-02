@@ -55,7 +55,10 @@ pub mod listen {
     pub const ROUND_END: i32 = 1 << 28;
     /// Everything in [`action`](super::action), asked at once.
     pub const ACTION: i32 = 1 << 29;
-    pub const ALL: i32 = (1 << 30) - 1;
+    /// [`action::VOICE`](super::action::VOICE) and what follows from it, far too many for
+    /// [`ACTION`].
+    pub const VOICE: i32 = 1 << 30;
+    pub const ALL: i32 = i32::MAX;
 }
 
 /// What a question of [`listen::ACTION`] is about, in [`Subject::action`]. The names are those of
@@ -115,6 +118,30 @@ pub mod action {
     pub const CLEANED_CORPSES: u8 = 28;
     /// Somebody steps into the sinkhole `net_id`; `item` is 1 for one that a plugin has made.
     pub const SINKHOLE: u8 = 29;
+    /// A command is about to run. `item` is the `CommandType`, `detail` whether it exists. The text
+    /// is its name and its arguments with U+001F between them; a plugin may change it.
+    pub const COMMAND: u8 = 30;
+    /// A command has run. `detail` is whether it worked. After the text above come U+001E and the
+    /// answer. A plugin may change both, and cannot refuse.
+    pub const COMMAND_DONE: u8 = 31;
+    /// The text may be changed.
+    pub const ADMIN_CHAT: u8 = 32;
+    /// `item` is the `BanType`, the text the line of the ban's file. A plugin may change both.
+    pub const BAN_ISSUE: u8 = 33;
+    /// The same with the old ban in a second line.
+    pub const BAN_UPDATE: u8 = 34;
+    /// Nothing may be changed. The text is empty when there is no such ban.
+    pub const BAN_REVOKE: u8 = 35;
+    /// Asked as [`listen::VOICE`](super::listen::VOICE). `item` is the `VoiceChatChannel`, the text
+    /// the sound in base64; a plugin may change both. It sets `detail` to hear of every listener.
+    pub const VOICE: u8 = 36;
+    /// The same for the listener `net_id`, also for channel 0, which they do not hear.
+    pub const VOICE_HEARD: u8 = 37;
+    /// `item` is the `ObjectiveIndex`, `net_id` the victim or the generator, the text an
+    /// `ObjectiveReward` as JSON, which a plugin may change.
+    pub const OBJECTIVE: u8 = 38;
+    /// `item` is the `Faction` and the duration its new influence. A plugin may change both.
+    pub const INFLUENCE: u8 = 39;
     /// Abilities of SCPs start here. `net_id` is the target or the door.
     pub const FIRST_ABILITY: u8 = 40;
     pub const SCP049_ATTACK: u8 = 40;
@@ -146,6 +173,8 @@ pub mod action {
     pub const SCP3114_REVEAL: u8 = 64;
     pub const SCP3114_STRANGLE: u8 = 65;
     pub const SCP3114_DANCE: u8 = 66;
+    /// `item` is the `Faction`, `detail` the influence it takes, `serial` which one it is.
+    pub const MILESTONE: u8 = 70;
 }
 
 pub mod player_flag {

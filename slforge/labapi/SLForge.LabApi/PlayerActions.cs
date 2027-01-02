@@ -72,6 +72,7 @@ internal sealed class PlayerActions
         Add(ServerEvents.WaveRespawning.IsUsed, DecisionKinds.Wave);
         Add(ServerEvents.RoundEnding.IsUsed, DecisionKinds.RoundEnd);
         Add(ActionEvents.IsUsed, DecisionKinds.Action);
+        Add(ServerQuestions.HearsVoices, DecisionKinds.Voice);
         // Whether an item has been searched is only told when it is picked up.
         Add(PlayerEvents.SearchedPickup.IsUsed, DecisionKinds.PickUp);
         Add(Scp096Events.AddedTarget.IsUsed, DecisionKinds.Scp096Target);
@@ -121,7 +122,7 @@ internal sealed class PlayerActions
         | DecisionKinds.PickUp | DecisionKinds.ChangeItem | DecisionKinds.Scp096Target | DecisionKinds.Explode
         | DecisionKinds.ChangeRole | DecisionKinds.DropItem | DecisionKinds.Cuff | DecisionKinds.Shoot | DecisionKinds.Reload
         | DecisionKinds.Throw | DecisionKinds.Candy | DecisionKinds.Tesla | DecisionKinds.Pocket | DecisionKinds.WarheadStart
-        | DecisionKinds.WarheadStop | DecisionKinds.Wave | DecisionKinds.RoundEnd | DecisionKinds.Action;
+        | DecisionKinds.WarheadStop | DecisionKinds.Wave | DecisionKinds.RoundEnd | DecisionKinds.Action | DecisionKinds.Voice;
 
     public void Start()
     {
@@ -160,6 +161,11 @@ internal sealed class PlayerActions
         }
         if (Player.Find(question.PlayerNetId) is not { } player)
             return;
+        if (question.Kind == DecisionKinds.Voice)
+        {
+            ServerTurn.Answer(() => question.IsAllowed = ServerQuestions.JudgeVoice(question, player));
+            return;
+        }
         if (question.Kind == DecisionKinds.Effects)
         {
             string name = question.Effect[(question.Effect.LastIndexOf('.') + 1)..];

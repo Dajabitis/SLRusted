@@ -1,13 +1,30 @@
 use super::Session;
-use super::plugins::decisions::{Subject, action};
+use super::plugins::decisions::{Subject, action, listen};
 use crate::doors::Interactor;
 use crate::generators::Interaction as GeneratorInteraction;
 use crate::objectives::{Completion, HubFootprint};
 use crate::players::Players;
+use crate::respawn::Wave;
 use sl_net::server::RELIABLE;
 use sl_net::world::World;
 use sl_net::{ConnectionId, MirrorServer};
 use sl_proto::ObjectTemplate;
+
+/// What an objective is worth, as plugins are asked about it.
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
+struct ObjectiveReward {
+    /// `PlayerRoles.Faction`.
+    faction: i32,
+    influence: f32,
+    /// Seconds for the wave's timer, negative for an earlier one.
+    time: f32,
+    /// Whether players are shown it.
+    send: bool,
+    /// The rest only tells: the item that was picked up, and the roles of an escape.
+    item: i32,
+    old_role: i8,
+    new_role: i8,
+}
 
 impl Session {
     /// Captures the display name and role at the moment an objective is completed.
@@ -22,12 +39,106 @@ impl Session {
         ))
     }
 
-    pub(super) fn send_objective(
-        &self,
-        completion: Completion,
+    /// `FactionObjectiveBase.GrantInfluence`, `ReduceTimer` and `ServerSendUpdate`, and LabAPI's
+    /// `ObjectiveEvents`. `player` is who achieved it, `target` the victim or the generator, and
+    /// `new_role` what somebody who escaped is now.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn complete_objective(
+        &mut self,
+        mut wave: Wave,
+        player: u32,
+        target: u32,
+        roles: Option<(i8, i8)>,
+        mut completion: Completion,
         server: &mut MirrorServer,
         now: f64,
     ) {
+        let asker = self.plugin_asker();
+        let mut send = true;
+        if asker.asks(listen::ACTION) {
+            let item = match &completion {
+                Completion::ScpItemPickup { item_type, .. } => i32::from(*item_type),
+                _ => -1,
+            };
+            let (influence, time) = completion.rewards_mut();
+            let asked = ObjectiveReward {
+                faction: wave.faction_id().into(),
+                influence: *influence,
+                time: *time,
+                send,
+                item,
+                old_role: roles.map_or(-1, |(old, _)| old),
+                new_role: roles.map_or(-1, |(_, new)| new),
+            };
+            let subject = Subject {
+                net_id: target,
+                item: completion.index() as i32,
+                action: action::OBJECTIVE,
+                ..Subject::default()
+            };
+            let Ok(text) = serde_json::to_string(&asked) else {
+                return;
+            };
+            let Some(answer) = asker.act(player, subject, [0.0; 3], 0.0, text) else {
+                return;
+            };
+            let left = serde_json::from_str(&answer.effect).unwrap_or(asked);
+            // A faction without waves has neither influence nor a timer.
+            let Some(faction) = Wave::for_faction(left.faction) else {
+                return;
+            };
+            wave = faction;
+            send = left.send;
+            let (influence, time) = completion.rewards_mut();
+            (*influence, *time) = (left.influence, left.time);
+        }
+        let (influence, time) = completion.rewards_mut();
+        let (influence, time) = (*influence, *time);
+        self.change_influence(wave, self.waves.influence(wave) + influence);
+        self.waves.reduce_timer(wave, -f64::from(time));
+        if send {
+            self.send_objective(completion, server, now);
+        }
+    }
+
+    /// `FactionInfluenceManager.Set` with `ModifyingFactionInfluence`, and the milestones with
+    /// `AchievingMilestone`.
+    fn change_influence(&mut self, wave: Wave, influence: f32) {
+        let Some((wave, influence)) = self.influence_allowed(wave, influence) else {
+            return;
+        };
+        let asker = self.plugin_asker();
+        self.waves
+            .reach_influence(wave, influence, |threshold, index| {
+                let subject = Subject {
+                    item: wave.faction_id().into(),
+                    detail: threshold as i32,
+                    serial: index as u16,
+                    action: action::MILESTONE,
+                    ..Subject::default()
+                };
+                asker.acts(0, subject).is_some()
+            });
+    }
+
+    /// Whose influence becomes what, or `None` when a plugin refuses.
+    pub(super) fn influence_allowed(&self, wave: Wave, influence: f32) -> Option<(Wave, f32)> {
+        let asker = self.plugin_asker();
+        if !asker.asks(listen::ACTION) {
+            return Some((wave, influence));
+        }
+        let subject = Subject {
+            item: wave.faction_id().into(),
+            action: action::INFLUENCE,
+            ..Subject::default()
+        };
+        let answer = asker.act(0, subject, [0.0; 3], influence, "")?;
+        let influence = answer.duration;
+        let wave = Wave::for_faction(answer.subject.item)?;
+        influence.is_finite().then_some((wave, influence))
+    }
+
+    fn send_objective(&self, completion: Completion, server: &mut MirrorServer, now: f64) {
         let packet = completion.packet();
         for &conn in &self.order {
             if conn != sl_net::world::HOST_CONNECTION && server.is_ready(conn) {
@@ -180,6 +291,7 @@ impl Session {
 
     pub(super) fn update_generators(
         &mut self,
+        players: &Players,
         world: &mut World,
         server: &mut MirrorServer,
         now: f64,
@@ -210,26 +322,27 @@ impl Session {
             return;
         }
         for event in events {
-            let Some((_conn, actor)) = event.actor else {
+            let Some((conn, actor)) = event.actor else {
                 continue;
             };
-            if let Some(wave) = self
+            let wave = self
                 .spawnpoints
                 .team(actor.role as i32)
-                .and_then(|team| crate::respawn::Wave::for_team(team as u8))
-            {
-                // GeneratorActivatedObjective: 3 influence and 10 seconds while SCP-079 exists.
-                self.waves.reward(wave, 10.0, 3.0);
+                .and_then(|team| Wave::for_team(team as u8));
+            // GeneratorActivatedObjective: 3 influence and 10 seconds while SCP-079 exists.
+            let completion = Completion::Generator {
+                actor,
+                influence: 3.0,
+                time: -10.0,
+            };
+            match wave {
+                Some(wave) => {
+                    let player = players.get(conn).map_or(0, |player| player.net_id);
+                    let target = event.net_id;
+                    self.complete_objective(wave, player, target, None, completion, server, now);
+                }
+                None => self.send_objective(completion, server, now),
             }
-            self.send_objective(
-                Completion::Generator {
-                    actor,
-                    influence: 3.0,
-                    time: -10.0,
-                },
-                server,
-                now,
-            );
         }
     }
 
@@ -237,6 +350,7 @@ impl Session {
         &mut self,
         conn: ConnectionId,
         item_type: i32,
+        players: &Players,
         server: &mut MirrorServer,
         now: f64,
     ) {
@@ -247,24 +361,24 @@ impl Session {
             .roles
             .get(&conn)
             .and_then(|r| self.spawnpoints.team(r.role as i32))
-            .and_then(|team| crate::respawn::Wave::for_team(team as u8));
+            .and_then(|team| Wave::for_team(team as u8));
         let consumable = self
             .inventories
             .as_ref()
             .is_some_and(|inv| inv.is_consumable(item_type));
         let time = if consumable { -2.0 } else { -5.0 };
-        if let Some(wave) = wave {
-            self.waves.reward(wave, -time as f64, 1.0);
+        let completion = Completion::ScpItemPickup {
+            actor,
+            item_type: item_type as u8,
+            influence: 1.0,
+            time,
+        };
+        match wave {
+            Some(wave) => {
+                let player = players.get(conn).map_or(0, |player| player.net_id);
+                self.complete_objective(wave, player, 0, None, completion, server, now);
+            }
+            None => self.send_objective(completion, server, now),
         }
-        self.send_objective(
-            Completion::ScpItemPickup {
-                actor,
-                item_type: item_type as u8,
-                influence: 1.0,
-                time,
-            },
-            server,
-            now,
-        );
     }
 }

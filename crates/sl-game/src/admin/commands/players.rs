@@ -230,7 +230,7 @@ fn global_ban_kick(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
             &ctx.log_name(sender),
             ctx.utc,
         );
-        if let Err(error) = ctx.data.bans.issue_ban(ban, BanType::Ip) {
+        if let Err(error) = ctx.issue_ban(ban, BanType::Ip) {
             ctx.log(format!(
                 "Failed to write the global moderation IP ban: {error}"
             ));
@@ -284,13 +284,13 @@ fn ban_user(ctx: &mut Ctx, sender: &Sender, target: ConnectionId, reason: &str, 
     let ip = ctx.auth.address(target).unwrap_or_default().to_owned();
     if settings.ip_banning && !ip.is_empty() {
         let ban = BanDetails::new(&name, &ip, duration, reason, &issuer, ctx.utc);
-        if let Err(e) = ctx.data.bans.issue_ban(ban, BanType::Ip) {
+        if let Err(e) = ctx.issue_ban(ban, BanType::Ip) {
             ctx.log(format!("Failed to write the IP ban: {e}"));
         }
     }
     if let Some(user_id) = ctx.auth.user_id(target).map(str::to_owned) {
         let ban = BanDetails::new(&name, &user_id, duration, reason, &issuer, ctx.utc);
-        if let Err(e) = ctx.data.bans.issue_ban(ban, BanType::UserId) {
+        if let Err(e) = ctx.issue_ban(ban, BanType::UserId) {
             ctx.log(format!("Failed to write the user id ban: {e}"));
         }
     }
@@ -496,7 +496,7 @@ fn offline_ban(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         ctx.utc,
     );
     let ban_type = if ip { BanType::Ip } else { BanType::UserId };
-    if let Err(e) = ctx.data.bans.issue_ban(ban, ban_type) {
+    if let Err(e) = ctx.issue_ban(ban, ban_type) {
         return (false, format!("Failed to write the ban: {e}"));
     }
     (
@@ -540,7 +540,7 @@ fn unban(args: &[&str], sender: &Sender, ctx: &mut Ctx) -> Outcome {
         &text,
         LogType::RemoteAdminActivityGameChanging,
     );
-    if let Err(e) = ctx.data.bans.remove_ban(args[1], ban_type) {
+    if let Err(e) = ctx.remove_ban(args[1], ban_type) {
         return (false, format!("Failed to remove the ban: {e}"));
     }
     (true, "Done!".to_owned())

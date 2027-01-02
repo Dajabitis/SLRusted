@@ -45,6 +45,14 @@ pub fn process_admin_chat(ctx: &mut Ctx, sender: &Sender, message: &str) {
     if q.chars().count() > MAX_MESSAGE_LENGTH {
         q = q.chars().take(MAX_MESSAGE_LENGTH).collect::<String>() + "...";
     }
+    let Some(q) = ctx.admin_chat_allowed(sender, q) else {
+        if let Sender::Player(conn) = sender {
+            let text = "A server plugin cancelled the message.";
+            ctx.game_console(*conn, text, "red");
+            ctx.reply(sender, text, false, true, "");
+        }
+        return;
+    };
     let log_name = ctx.log_name(sender);
     ctx.log_color(format!("[AC {log_name}] {q}"), LogColor::DarkYellow);
     ctx.server_log(

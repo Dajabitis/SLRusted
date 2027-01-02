@@ -117,6 +117,37 @@ pub enum Completion {
 }
 
 impl Completion {
+    /// The influence and the seconds it is worth, which [`Self::packet`] shows.
+    pub fn rewards_mut(&mut self) -> (&mut f32, &mut f32) {
+        match self {
+            Self::Kill {
+                influence, time, ..
+            }
+            | Self::Escape {
+                influence, time, ..
+            }
+            | Self::Generator {
+                influence, time, ..
+            }
+            | Self::ScpItemPickup {
+                influence, time, ..
+            }
+            | Self::Damage {
+                influence, time, ..
+            } => (influence, time),
+        }
+    }
+
+    pub fn index(&self) -> ObjectiveIndex {
+        match self {
+            Self::Kill { .. } => ObjectiveIndex::HumanKill,
+            Self::Escape { .. } => ObjectiveIndex::Escape,
+            Self::Generator { .. } => ObjectiveIndex::Generator,
+            Self::ScpItemPickup { .. } => ObjectiveIndex::ScpItemPickup,
+            Self::Damage { .. } => ObjectiveIndex::HumanDamage,
+        }
+    }
+
     pub fn packet(&self) -> Vec<u8> {
         let (index, actor, influence, time) = match self {
             Self::Kill {

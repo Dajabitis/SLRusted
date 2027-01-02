@@ -1,5 +1,6 @@
 using System.Reflection;
 using LabApi.Events.Arguments.PlayerEvents;
+using LabApi.Events.Arguments.ObjectiveEvents;
 using LabApi.Events.Arguments.ScpEvents;
 using LabApi.Events.Arguments.Scp0492Events;
 using LabApi.Events.Arguments.Scp049Events;
@@ -249,6 +250,32 @@ public abstract class CustomEventsHandler
     public virtual void OnServerDoorLockChanged(DoorLockChangedEventArgs ev) { }
     public virtual void OnServerElevatorSequenceChanged(ElevatorSequenceChangedEventArgs ev) { }
     public virtual void OnServerModifiedFactionInfluence(ModifiedFactionInfluenceEventArgs ev) { }
+    public virtual void OnServerCommandExecuting(CommandExecutingEventArgs ev) { }
+    public virtual void OnServerCommandExecuted(CommandExecutedEventArgs ev) { }
+    public virtual void OnServerSendingAdminChat(SendingAdminChatEventArgs ev) { }
+    public virtual void OnServerSentAdminChat(SentAdminChatEventArgs ev) { }
+    public virtual void OnServerBanIssuing(BanIssuingEventArgs ev) { }
+    public virtual void OnServerBanIssued(BanIssuedEventArgs ev) { }
+    public virtual void OnServerBanUpdating(BanUpdatingEventArgs ev) { }
+    public virtual void OnServerBanUpdated(BanUpdatedEventArgs ev) { }
+    public virtual void OnServerBanRevoking(BanRevokingEventArgs ev) { }
+    public virtual void OnServerBanRevoked(BanRevokedEventArgs ev) { }
+    public virtual void OnServerModifyingFactionInfluence(ModifyingFactionInfluenceEventArgs ev) { }
+    public virtual void OnServerAchievingMilestone(AchievingMilestoneEventArgs ev) { }
+    public virtual void OnServerAchievedMilestone(AchievedMilestoneEventArgs ev) { }
+    public virtual void OnPlayerSendingVoiceMessage(PlayerSendingVoiceMessageEventArgs ev) { }
+    public virtual void OnObjectiveCompleting(ObjectiveCompletingBaseEventArgs ev) { }
+    public virtual void OnObjectiveCompleted(ObjectiveCompletedBaseEventArgs ev) { }
+    public virtual void OnObjectiveKillingEnemyCompleting(EnemyKillingObjectiveEventArgs ev) { }
+    public virtual void OnObjectiveKilledEnemyCompleted(EnemyKilledObjectiveEventArgs ev) { }
+    public virtual void OnObjectiveEscapingCompleting(EscapingObjectiveEventArgs ev) { }
+    public virtual void OnObjectiveEscapedCompleted(EscapedObjectiveEventArgs ev) { }
+    public virtual void OnObjectiveActivatingGeneratorCompleting(GeneratorActivatingObjectiveEventArgs ev) { }
+    public virtual void OnObjectiveActivatedGeneratorCompleted(GeneratorActivatedObjectiveEventArgs ev) { }
+    public virtual void OnObjectiveDamagingScpCompleting(ScpDamagingObjectiveEventArgs ev) { }
+    public virtual void OnObjectiveDamagedScpCompleted(ScpDamagedObjectiveEventArgs ev) { }
+    public virtual void OnObjectivePickingScpItemCompleting(ScpItemPickingObjectiveEventArgs ev) { }
+    public virtual void OnObjectivePickedScpItemCompleted(ScpItemPickedObjectiveEventArgs ev) { }
     public virtual void OnServerWaveTeamSelected(WaveTeamSelectedEventArgs ev) { }
     public virtual void OnServerCassieQueuedAnnouncement(CassieQueuedAnnouncementEventArgs ev) { }
 }

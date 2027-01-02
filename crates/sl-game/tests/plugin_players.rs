@@ -2,15 +2,17 @@
 //! ghosts. Needs the extracted data.
 
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use mirror_proto::{NetworkReader, message_id, unbatch, unpack};
-use sl_game::damage::{DamageHandler, HITMARKER, Outcome, translation};
+use sl_game::damage::{Attacker, DamageHandler, HITMARKER, Outcome, translation};
 use sl_game::fpc::{FPC_POSITION, read_player_id};
+use sl_game::objectives::COMPLETION_MESSAGE;
 use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::pocket_dimension::ItemAction;
+use sl_game::respawn::Wave;
 use sl_game::roles::{ROLE_SYNC_INFO, role};
 use sl_game::session::plugins::decisions::{action, listen};
 use sl_game::session::plugins::players::SeenRole;
@@ -468,4 +470,77 @@ fn a_hitmarker_is_shown_to_the_player_and_whoever_spectates_them() {
     );
     assert_eq!(show(&mut game, 2, 9.0, false, 2).1, [(2, blocked)]);
     assert_eq!(show(&mut game, 9, 1.0, true, 1), (false, vec![]));
+}
+
+/// `ObjectiveEvents.KillingEnemyCompleting`, `ServerEvents.ModifyingFactionInfluence` and
+/// `AchievingMilestone`.
+#[test]
+fn a_plugin_changes_what_a_kill_is_worth() {
+    let Some(mut game) = Game::new() else { return };
+    game.set_role(2, role::SCP_173);
+    let [killer, victim] = [1, 2].map(|conn| game.players.get(conn).unwrap().net_id);
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let list = asked.clone();
+    game.session.plugin_listen(listen::ACTION);
+    game.session.set_plugin_judge(Some(Arc::new(move |q| {
+        let subject = q.subject;
+        match subject.action {
+            action::OBJECTIVE => {
+                assert_eq!((q.player_net_id, subject.net_id), (killer, victim));
+                let mut reward: serde_json::Value = serde_json::from_str(&q.effect).unwrap();
+                assert_eq!(reward["faction"], 2, "FoundationEnemy");
+                assert_eq!(
+                    (&reward["influence"], &reward["time"]),
+                    (&15.0.into(), &(-10.0).into())
+                );
+                reward["faction"] = 1.into();
+                reward["influence"] = 45.into();
+                reward["time"] = (-20).into();
+                reward["send"] = false.into();
+                q.effect = reward.to_string().into();
+            }
+            action::INFLUENCE => {
+                assert_eq!((subject.item, q.duration), (1, 45.0));
+                q.duration = 50.0;
+            }
+            action::MILESTONE => {
+                assert_eq!((subject.item, subject.detail, subject.serial), (1, 40, 0));
+                q.allowed = false;
+            }
+            _ => return,
+        }
+        list.lock().unwrap().push(subject.action);
+    })));
+    let wave = |game: &Game, wave| game.session.wave_debug(wave, game.now);
+    let (ntf, chaos) = (wave(&game, Wave::Ntf), wave(&game, Wave::Chaos));
+    let killed = game.session.deal_damage(
+        2,
+        DamageHandler {
+            attacker: Some(Attacker {
+                net_id: killer,
+                player_id: game.players.get(1).unwrap().player_id,
+                nickname: "killer".to_owned(),
+                role: role::CLASS_D,
+                unit_name_id: 0,
+            }),
+            ..DamageHandler::universal(1e6, translation::UNKNOWN)
+        },
+        None,
+        &game.players,
+        &mut game.world,
+        &mut game.server,
+        game.now,
+    );
+    assert_eq!(killed.0, Outcome::Death);
+    let order = [action::OBJECTIVE, action::INFLUENCE, action::MILESTONE];
+    assert_eq!(*asked.lock().unwrap(), order);
+    let after = wave(&game, Wave::Ntf);
+    assert_eq!(after.influence, 50.0);
+    assert_eq!(after.tokens, ntf.tokens, "the milestone was refused");
+    assert_eq!(after.elapsed - ntf.elapsed, 20.0);
+    assert_eq!(wave(&game, Wave::Chaos).influence, chaos.influence);
+    assert!(
+        game.messages(COMPLETION_MESSAGE).is_empty(),
+        "nobody is shown it"
+    );
 }

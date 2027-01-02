@@ -161,6 +161,23 @@ impl Asker {
         question.allowed
     }
 
+    /// [`Self::act`] for [`listen::VOICE`].
+    pub(crate) fn ask_voice(
+        &self,
+        player: u32,
+        subject: Subject,
+        text: String,
+    ) -> Option<Question> {
+        let mut question = Question {
+            effect: text.into(),
+            ..Question::about(listen::VOICE, player, subject, [0.0; 3])
+        };
+        if let Some(judge) = self.judge.as_ref().filter(|_| self.asks(listen::VOICE)) {
+            judge(&mut question);
+        }
+        question.allowed.then_some(question)
+    }
+
     /// [`Self::act`] where the place and the text do not matter.
     pub(crate) fn acts(&self, player: u32, subject: Subject) -> Option<Subject> {
         self.act(player, subject, [0.0; 3], 0.0, "")

@@ -14,6 +14,7 @@ pub mod commands;
 pub mod comms;
 pub mod detector;
 pub mod password;
+mod plugins;
 pub mod reports;
 pub mod roles;
 pub mod sender;
@@ -24,6 +25,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
+use plugins::CommandType;
 use sl_admin::AdminData;
 use sl_auth::channel::Channel;
 use sl_net::world::World;
@@ -646,6 +648,11 @@ pub fn console_command_as(ctx: &mut Ctx, line: &str, sender: &Sender) {
     let Some(first) = args.first() else {
         return;
     };
+    let is_known = ctx.handlers.game_console.get(first).is_some();
+    let Some(args) = ctx.command_allowed(sender, CommandType::Console, args, is_known) else {
+        return;
+    };
+    let first = &args[0];
     ctx.invoked_as = first.clone();
     let Some(command) = ctx.handlers.game_console.get(first) else {
         let kind = match sender {
@@ -655,6 +662,8 @@ pub fn console_command_as(ctx: &mut Ctx, line: &str, sender: &Sender) {
         };
         if let Some((success, response)) = plugin_command(ctx, sender, kind, first, &args[1..]) {
             let response = text::close_all_rich_text_tags(&response);
+            let (success, response) =
+                ctx.command_done(sender, CommandType::Console, &args, success, response);
             if !response.trim().is_empty() {
                 print_to(ctx, sender, &response, success);
             }
@@ -668,9 +677,11 @@ pub fn console_command_as(ctx: &mut Ctx, line: &str, sender: &Sender) {
         );
         return;
     };
-    let args: Vec<&str> = args[1..].iter().map(String::as_str).collect();
-    let (success, response) = (command.run)(&args, sender, ctx);
+    let rest: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+    let (success, response) = (command.run)(&rest, sender, ctx);
     let response = text::close_all_rich_text_tags(&response);
+    let (success, response) =
+        ctx.command_done(sender, CommandType::Console, &args, success, response);
     if !response.trim().is_empty() {
         print_to(ctx, sender, &response, success);
     }
@@ -817,12 +828,17 @@ pub fn execute_command(ctx: &mut Ctx, sender: &Sender, query: &str) -> Option<St
         return None;
     };
     let name = first.to_uppercase();
+    let is_known = ctx.handlers.remote_admin.get(first).is_some();
+    let args = ctx.command_allowed(sender, CommandType::RemoteAdmin, args, is_known)?;
+    let first = &args[0];
     ctx.invoked_as = first.clone();
     match ctx.handlers.remote_admin.get(first) {
         Some(command) => {
-            let args: Vec<&str> = args[1..].iter().map(String::as_str).collect();
-            let (success, response) = (command.run)(&args, sender, ctx);
+            let rest: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+            let (success, response) = (command.run)(&rest, sender, ctx);
             let response = text::close_all_rich_text_tags(&response);
+            let (success, response) =
+                ctx.command_done(sender, CommandType::RemoteAdmin, &args, success, response);
             if !response.is_empty() {
                 ctx.reply(sender, &format!("{name}#{response}"), success, true, "");
             }
@@ -837,6 +853,13 @@ pub fn execute_command(ctx: &mut Ctx, sender: &Sender, query: &str) -> Option<St
             match plugin_command(ctx, sender, kind, first, &args[1..]) {
                 Some((success, response)) => {
                     let response = text::close_all_rich_text_tags(&response);
+                    let (success, response) = ctx.command_done(
+                        sender,
+                        CommandType::RemoteAdmin,
+                        &args,
+                        success,
+                        response,
+                    );
                     if !response.is_empty() {
                         ctx.reply(sender, &format!("{name}#{response}"), success, true, "");
                     }
@@ -882,6 +905,14 @@ pub fn process_game_console_query(ctx: &mut Ctx, conn: ConnectionId, query: &str
     let Some(first) = args.first() else {
         return;
     };
+    let sender = Sender::Player(conn);
+    let is_known = ctx.handlers.client.get(first).is_some();
+    let Some(args) = ctx.command_allowed(&sender, CommandType::Client, args, is_known) else {
+        let text = "Command execution failed! Reason: Forcefully cancelled by a plugin.";
+        ctx.game_console(conn, text, "magenta");
+        return;
+    };
+    let first = &args[0];
     ctx.invoked_as = first.clone();
     let Some(command) = ctx.handlers.client.get(first) else {
         if let Some((success, response)) = plugin_command(
@@ -893,15 +924,18 @@ pub fn process_game_console_query(ctx: &mut Ctx, conn: ConnectionId, query: &str
         ) {
             let response = text::close_all_rich_text_tags(&response);
             ctx.game_console(conn, &response, if success { "green" } else { "magenta" });
+            // The game tells plugins after the player, who keeps the first answer.
+            ctx.command_done(&sender, CommandType::Client, &args, success, response);
             return;
         }
         ctx.game_console(conn, "Command not found.", "red");
         return;
     };
-    let args: Vec<&str> = args[1..].iter().map(String::as_str).collect();
-    let (success, response) = (command.run)(&args, &Sender::Player(conn), ctx);
+    let rest: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+    let (success, response) = (command.run)(&rest, &sender, ctx);
     let response = text::close_all_rich_text_tags(&response);
     ctx.game_console(conn, &response, if success { "green" } else { "magenta" });
+    ctx.command_done(&sender, CommandType::Client, &args, success, response);
 }
 
 /// `ActionEventHostObject.ExecuteCommandAction`: Remote Admin commands of the map editor's
@@ -974,6 +1008,17 @@ pub fn console_command(ctx: &mut Ctx, line: &str) {
     let Some(first) = args.first() else {
         return;
     };
+    let is_known = ctx.handlers.game_console.get(first).is_some();
+    // One of Remote Admin's is asked about as such.
+    let args = if is_known || ctx.handlers.remote_admin.get(first).is_none() {
+        let Some(args) = ctx.command_allowed(&sender, CommandType::Console, args, is_known) else {
+            return;
+        };
+        args
+    } else {
+        args
+    };
+    let first = &args[0];
     ctx.invoked_as = first.clone();
     let Some(command) = ctx.handlers.game_console.get(first) else {
         if let Some((success, response)) = plugin_command(
@@ -984,6 +1029,8 @@ pub fn console_command(ctx: &mut Ctx, line: &str) {
             &args[1..],
         ) {
             let response = text::close_all_rich_text_tags(&response);
+            let (success, response) =
+                ctx.command_done(&sender, CommandType::Console, &args, success, response);
             if !response.trim().is_empty() {
                 ctx.log_color(
                     response,
@@ -1007,9 +1054,11 @@ pub fn console_command(ctx: &mut Ctx, line: &str) {
         );
         return;
     };
-    let args: Vec<&str> = args[1..].iter().map(String::as_str).collect();
-    let (success, response) = (command.run)(&args, &sender, ctx);
+    let rest: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+    let (success, response) = (command.run)(&rest, &sender, ctx);
     let response = text::close_all_rich_text_tags(&response);
+    let (success, response) =
+        ctx.command_done(&sender, CommandType::Console, &args, success, response);
     if !response.trim().is_empty() {
         ctx.log_color(
             response,

@@ -5288,6 +5288,21 @@ impl Session {
             };
             sent
         };
+        let asker = self.plugin_asker();
+        let asks = asker.asks(plugins::decisions::listen::VOICE);
+        let speaker_net_id = handle.net_id;
+        let (sent, sound, asks_listeners) = if asks {
+            match voice::ask_speaker(&asker, speaker_net_id, sent, frame.opus) {
+                Some(answer) => answer,
+                None => return true,
+            }
+        } else {
+            (sent, None, false)
+        };
+        let frame = voice::Frame {
+            opus: sound.as_deref().unwrap_or(frame.opus),
+            ..frame
+        };
         self.voice.set_channel(conn, sent, now);
         if conn >= 0 && previous_channel != Some(sent) {
             self.pending_world_events
@@ -5395,7 +5410,22 @@ impl Session {
                 overwatch_disabled: self.voice.overwatch_disabled(target),
                 overwatch_spatial: self.voice.overwatch_spatial(target),
             };
-            let Some(received) = role.receive(sent, &ctx) else {
+            let mut received = role.receive(sent, &ctx);
+            if asks_listeners && let Some(listener) = players.get(target) {
+                let heard = (speaker_net_id, listener.net_id);
+                let Some((channel, sound)) =
+                    voice::ask_listener(&asker, heard, received, frame.opus)
+                else {
+                    continue;
+                };
+                if let (Some(channel), Some(opus)) = (channel, &sound) {
+                    let packet = voice::Frame { opus, ..frame }.pack(channel);
+                    server.send_packed(target, &packet, RELIABLE, now);
+                    continue;
+                }
+                received = channel;
+            }
+            let Some(received) = received else {
                 continue;
             };
             #[cfg(feature = "profiling")]
@@ -7011,9 +7041,16 @@ impl Session {
                     Scenario::CuffedClassD | Scenario::CuffedScientist => {}
                 }
             }
-            self.waves.reward(wave, -time, 5.0);
             if let Some(actor) = self.objective_hub(conn) {
-                self.send_objective(
+                let old_role = match scenario {
+                    Scenario::ClassD | Scenario::CuffedClassD => role::CLASS_D,
+                    Scenario::Scientist | Scenario::CuffedScientist => role::SCIENTIST,
+                };
+                self.complete_objective(
+                    wave,
+                    players.get(conn).map_or(0, |player| player.net_id),
+                    0,
+                    Some((old_role, role)),
                     crate::objectives::Completion::Escape {
                         actor: crate::objectives::HubFootprint::new(actor.nickname, role),
                         influence: 5.0,
@@ -7188,6 +7225,9 @@ impl Session {
             self.waves.influence(wave) + influence
         } else {
             influence
+        };
+        let Some((wave, value)) = self.influence_allowed(wave, value) else {
+            return;
         };
         self.waves.set_influence(wave, value.clamp(0.0, f32::MAX));
         let packet = self.waves.influence_update(wave);
@@ -7912,7 +7952,7 @@ impl Session {
         self.update_intercom(world, server, now);
         self.update_workstations(world, now);
         self.update_disarming(players, world, server, now);
-        self.update_generators(world, server, now, simulation_dt as f32);
+        self.update_generators(players, world, server, now, simulation_dt as f32);
         // The interaction blocker can change after the search promise was sent.
         for &conn in &self.order {
             if (self.searches.active_id(conn).is_some()
@@ -7941,7 +7981,7 @@ impl Session {
             self.lockers.forget_pickup_in_world(world, net_id);
         }
         for (conn, item_type) in self.searches.take_objective_pickups() {
-            self.record_scp_pickup_objective(conn, item_type, server, now);
+            self.record_scp_pickup_objective(conn, item_type, players, server, now);
         }
         if simulation_dt > 0.0 {
             self.refresh_barbed_wire(players, world);
@@ -10246,7 +10286,7 @@ impl Session {
         if let Some(wave) = Wave::for_team(self.team_of(victim) as u8) {
             self.waves.on_death(wave);
         }
-        self.record_kill_objective(victim, kill, world, server, now);
+        self.record_kill_objective(victim, kill, players, world, server, now);
         if kill
             .attacker_role()
             .and_then(|r| self.spawnpoints.team(r as i32))
@@ -10415,6 +10455,7 @@ impl Session {
         &mut self,
         victim: ConnectionId,
         handler: &DamageHandler,
+        players: &Players,
         world: &World,
         server: &mut MirrorServer,
         now: f64,
@@ -10445,8 +10486,11 @@ impl Session {
         ) else {
             return;
         };
-        self.waves.reward(wave, reward.0, reward.1);
-        self.send_objective(
+        self.complete_objective(
+            wave,
+            attacker.net_id,
+            players.get(victim).map_or(0, |player| player.net_id),
+            None,
             crate::objectives::Completion::Kill {
                 actor: crate::objectives::HubFootprint::new(
                     attacker.nickname.clone(),
@@ -10472,6 +10516,7 @@ impl Session {
         victim: ConnectionId,
         handler: &DamageHandler,
         stats: &Health,
+        players: &Players,
         server: &mut MirrorServer,
         now: f64,
     ) {
@@ -10492,13 +10537,15 @@ impl Session {
         if step > *recorded && step < 10 {
             let gained = step - *recorded;
             *recorded = step;
-            self.waves
-                .reward(wave, 2.0 * f64::from(gained), gained as f32);
             if let (Some(attacker), Some(victim_role)) = (
                 handler.attacker.as_ref(),
                 self.roles.get(&victim).map(|r| r.role),
             ) {
-                self.send_objective(
+                self.complete_objective(
+                    wave,
+                    attacker.net_id,
+                    players.get(victim).map_or(0, |player| player.net_id),
+                    None,
                     crate::objectives::Completion::Damage {
                         actor: crate::objectives::HubFootprint::new(
                             attacker.nickname.clone(),
@@ -11057,7 +11104,7 @@ impl Session {
             } => {
                 self.queue_friendly_fire_damage(victim, &handler, attacker, handler.damage);
                 if handler.attacker.is_some() {
-                    self.record_damage_objective(victim, &handler, &stats, server, now);
+                    self.record_damage_objective(victim, &handler, &stats, players, server, now);
                 }
                 self.hume_shield.on_damaged(victim, self.simulation_now);
                 if let Some(shield) = self.spawnpoints.shield(role).filter(|s| s.dynamic()) {

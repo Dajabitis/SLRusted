@@ -12,6 +12,7 @@ use sl_game::player::{PlayerConfig, PlayerFactory};
 use sl_game::players::Players;
 use sl_game::roles::role;
 use sl_game::session::admin::mute_flag;
+use sl_game::session::plugins::decisions::{action, listen};
 use sl_game::session::{Session, SessionConfig};
 use sl_game::spawnpoints::{HumanRoleData, RoleSpawnpoints};
 use sl_game::voice::{self, Channel, Frame};
@@ -33,6 +34,11 @@ fn voice_payload(speaker: i32, channel: Channel) -> Vec<u8> {
 
 /// The voice channels `conn` received since the previous flush.
 fn relayed(server: &mut MirrorServer, conn: ConnectionId, now: f64) -> Vec<Channel> {
+    let heard = heard(server, conn, now);
+    heard.into_iter().map(|(channel, _)| channel).collect()
+}
+
+fn heard(server: &mut MirrorServer, conn: ConnectionId, now: f64) -> Vec<(Channel, Vec<u8>)> {
     server.broadcast(now, |_| vec![]);
     let mut out = Vec::new();
     while let Some(t) = server.poll_transmit() {
@@ -47,11 +53,21 @@ fn relayed(server: &mut MirrorServer, conn: ConnectionId, now: f64) -> Vec<Chann
                 && let Some(frame) = Frame::read(body)
                 && let Some(channel) = frame.channel
             {
-                out.push(channel);
+                out.push((channel, frame.opus.to_vec()));
             }
         }
     }
     out
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Say {
+    Nothing,
+    ChangeSound,
+    ChangeChannel,
+    RefuseListener,
+    RefuseSpeaker,
+    TooLong,
 }
 
 /// Teleports the speaker (2) and the listener (1) 50 m apart: inside the surface range
@@ -186,6 +202,40 @@ fn proximity_voice_follows_the_listeners_visibility() {
     assert!(session.on_voice(2, &payload, &players, &mut server, now, |_| true));
     now += 0.1;
     assert_eq!(relayed(&mut server, 1, now), [Channel::Proximity]);
+    // `SendingVoiceMessage` changes the sound, and `ReceivingVoiceMessage` who hears it and where.
+    let listener_net_id = players.get(1).unwrap().net_id;
+    for (judge, expected) in [
+        (Say::Nothing, vec![(Channel::Proximity, vec![1, 2, 3])]),
+        (Say::ChangeSound, vec![(Channel::Proximity, vec![4, 5])]),
+        (
+            Say::ChangeChannel,
+            vec![(Channel::RoundSummary, vec![1, 2, 3])],
+        ),
+        (Say::RefuseListener, vec![]),
+        (Say::RefuseSpeaker, vec![]),
+        (Say::TooLong, vec![]),
+    ] {
+        session.plugin_listen(listen::VOICE);
+        session.set_plugin_judge(Some(Arc::new(move |question| {
+            assert_eq!(question.kind, listen::VOICE);
+            assert_eq!(question.effect, "AQID");
+            match (question.subject.action, judge) {
+                (action::VOICE, Say::ChangeSound) => question.effect = "BAU=".into(),
+                (action::VOICE, Say::TooLong) => question.effect = "AAAA".repeat(171).into(),
+                (action::VOICE, Say::RefuseSpeaker) => question.allowed = false,
+                (action::VOICE, _) => question.subject.detail = 1,
+                (_, Say::ChangeChannel) => question.subject.item = Channel::RoundSummary as i32,
+                (_, Say::RefuseListener) => question.allowed = false,
+                _ => assert_eq!(question.subject.net_id, listener_net_id),
+            }
+        })));
+        now += 0.1;
+        assert!(session.on_voice(2, &payload, &players, &mut server, now, |_| true));
+        now += 0.1;
+        assert_eq!(heard(&mut server, 1, now), expected, "{judge:?}");
+    }
+    session.set_plugin_judge(None);
+    session.plugin_listen(0);
     // A muted speaker is not relayed at all.
     now += 0.1;
     session.set_mute_flags(2, mute_flag::LOCAL_REGULAR, &mut server, now);

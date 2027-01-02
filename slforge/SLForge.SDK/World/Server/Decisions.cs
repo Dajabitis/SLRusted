@@ -69,6 +69,8 @@ public enum DecisionKinds
     RoundEnd = 1 << 28,
     /// <summary>Everything in <see cref="DecisionActions"/>, asked like the ones above.</summary>
     Action = 1 << 29,
+    /// <summary><see cref="DecisionActions.Voice"/> and what follows from it: up to 50 a second for each speaker.</summary>
+    Voice = 1 << 30,
 }
 
 /// <summary>What a question of <see cref="DecisionKinds.Action"/> is about. <c>action</c> in the server's
@@ -107,6 +109,21 @@ public enum DecisionActions
     CleanedCorpses = 28,
     /// <summary>Somebody steps into a sinkhole.</summary>
     Sinkhole = 29,
+    /// <summary>A command is about to run.</summary>
+    Command = 30,
+    /// <summary>A command has run and its answer may be changed.</summary>
+    CommandDone = 31,
+    AdminChat = 32,
+    BanIssue = 33,
+    BanUpdate = 34,
+    BanRevoke = 35,
+    /// <summary>Somebody speaks. Comes as <see cref="DecisionKinds.Voice"/>, like the next one.</summary>
+    Voice = 36,
+    /// <summary>One listener is about to hear it.</summary>
+    VoiceHeard = 37,
+    Objective = 38,
+    /// <summary>The influence of a faction.</summary>
+    Influence = 39,
     Scp049Attack = 40,
     Scp049Sense = 41,
     Scp049Call = 42,
@@ -134,6 +151,7 @@ public enum DecisionActions
     Scp3114Reveal = 64,
     Scp3114Strangle = 65,
     Scp3114Dance = 66,
+    Milestone = 70,
 }
 
 [Flags]
@@ -190,6 +208,8 @@ public sealed class Question(DecisionKinds kind, uint playerNetId, HitReport hit
     /// <summary>For actions that let it be changed.</summary>
     public Vector3 Position { get; set; } = subject.Position;
     internal int Item { get; private set; } = subject.ItemType;
+    /// <summary>For actions that let what <see cref="QuestionSubject.ItemType"/> holds be changed, such as a voice channel.</summary>
+    public int Changed { get => Item; set => Item = value; }
     /// <summary>For actions that let it be changed.</summary>
     public int Detail { get; set; } = subject.Detail;
     /// <summary>For <see cref="DecisionKinds.ChangeRole"/>. The role so far is <see cref="QuestionSubject.OldItemType"/>.</summary>

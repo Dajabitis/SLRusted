@@ -1,6 +1,7 @@
 extern alias sdk;
 using System.Reflection;
 using CommandSystem;
+using LabApi.Features.Enums;
 using LabApi.Features.Wrappers;
 using RemoteAdmin;
 using SdkCommands = sdk::CommandSystem;
@@ -43,6 +44,29 @@ internal sealed class LabCommand(ICommand command) : SdkCommands.ICommand, SdkCo
         return done;
     }
 
+    /// <summary>Keeps a command in <see cref="All"/> until its plugin is unloaded.</summary>
+    private sealed class Known(ICommand command, Type[] places) : IDisposable
+    {
+        public ICommand Command { get; } = command;
+        public bool IsFor(Type place) => places.Contains(place);
+        public void Dispose() => All.Remove(this);
+    }
+
+    private static readonly List<Known> All = [];
+
+    /// <summary>The plugins' command of that name or alias.</summary>
+    public static ICommand? Find(string name, CommandType type)
+    {
+        Type place = type switch
+        {
+            CommandType.Console => typeof(SdkCommands.GameConsoleCommandHandler),
+            CommandType.RemoteAdmin => typeof(SdkCommands.RemoteAdminCommandHandler),
+            _ => typeof(SdkCommands.ClientCommandHandler),
+        };
+        return All.Find(known => known.IsFor(place) && (known.Command.Aliases ?? []).Append(known.Command.Command)
+            .Contains(name, StringComparer.OrdinalIgnoreCase))?.Command;
+    }
+
     /// <summary>Registers the <c>[CommandHandler]</c> classes among the types.</summary>
     public static List<IDisposable> Register(SdkPlugin.IPluginCommands commands, IEnumerable<Type> types, Action<string> problem)
     {
@@ -70,8 +94,12 @@ internal sealed class LabCommand(ICommand command) : SdkCommands.ICommand, SdkCo
                     group.RegisterCommand(command);
                 }
                 Type[] places = [.. handlers.Where(Places.ContainsKey).Select(handler => Places[handler])];
-                if (places.Length > 0)
-                    registered.Add(commands.Register(new LabCommand(command), places));
+                if (places.Length == 0)
+                    continue;
+                registered.Add(commands.Register(new LabCommand(command), places));
+                Known known = new(command, places);
+                All.Add(known);
+                registered.Add(known);
             }
             catch (Exception e) { problem($"Command {type.Name} could not be registered: {PluginLoader.Explain(e)}"); }
         }

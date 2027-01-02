@@ -367,8 +367,7 @@ impl BanHandler {
     /// and issuer become `?`. An IP ban of `localClient` is refused (`Ok(false)`).
     ///
     /// Differences from C#: line breaks in any field are replaced with spaces so a ban can
-    /// never split into two lines, and LabApi's `BanIssuing`/`BanUpdating` events are not
-    /// raised (no plugin API yet).
+    /// never split into two lines, and plugins are asked before this, by `Ctx::issue_ban`.
     pub fn issue_ban(&mut self, mut ban: BanDetails, ban_type: BanType) -> io::Result<bool> {
         if ban_type == BanType::Ip && ban.id.eq_ignore_ascii_case("localClient") {
             return Ok(false);

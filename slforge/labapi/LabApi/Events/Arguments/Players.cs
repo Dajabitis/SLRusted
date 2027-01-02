@@ -160,7 +160,18 @@ namespace LabApi.Events.Arguments.PlayerEvents
         public bool IsVisible { get; set; } = true;
     }
 
-    [NotYet]
+    /// <summary>Up to 50 a second for everybody who speaks, each with 20 milliseconds of Opus.</summary>
+    public class PlayerSendingVoiceMessageEventArgs : EventArgs, IPlayerEvent, ICancellableEvent
+    {
+        private VoiceMessage _message;
+        internal PlayerSendingVoiceMessageEventArgs(Player player, VoiceMessage message) => (Player, _message) = (player, message);
+        public Player Player { get; }
+        /// <summary>Its channel and data may be changed, its speaker not.</summary>
+        public ref VoiceMessage Message => ref _message;
+        public bool IsAllowed { get; set; } = true;
+    }
+
+    /// <summary>For every listener, also those who would not hear it: their channel is <c>None</c>. Not for the speaker.</summary>
     public class PlayerReceivingVoiceMessageEventArgs : EventArgs, IPlayerEvent, ICancellableEvent
     {
         private VoiceMessage _message;

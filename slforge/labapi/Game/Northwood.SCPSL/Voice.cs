@@ -5,7 +5,7 @@ namespace VoiceChat
 
 namespace VoiceChat.Networking
 {
-    /// <summary>The server does not show plugins what players say yet.</summary>
+    /// <summary>What a player says, as 20 milliseconds of Opus.</summary>
     public struct VoiceMessage(ReferenceHub ply, VoiceChatChannel channel, byte[] data, int dataLen, bool isNull) : Mirror.NetworkMessage
     {
         public ReferenceHub Speaker = ply;

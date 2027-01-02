@@ -70,12 +70,14 @@ internal static class ActionEvents
 
     private const string CorpsesExecute = "CorpsesCommand.Execute";
 
-    public static bool IsUsed => Events.Any(labEvent => labEvent.IsUsed) || Patchable.Any(HarmonyPatches.IsPatched)
+    public static bool IsUsed => Events.Concat(ServerQuestions.Events).Any(labEvent => labEvent.IsUsed) || Patchable.Any(HarmonyPatches.IsPatched)
         || SinkholeEnvironmentalHazard.AnyMade;
 
     /// <summary>What the server does by itself.</summary>
     public static bool JudgeServer(Question question)
     {
+        if (ServerQuestions.Judge(question, null) is { } isAllowed)
+            return isAllowed;
         if (question.Action == DecisionActions.Decontaminated)
         {
             ServerTurn.Later(ServerEvents.LczDecontaminationStarted.Invoke);
@@ -109,6 +111,8 @@ internal static class ActionEvents
 
     public static bool Judge(Question question, Player player)
     {
+        if (ServerQuestions.Judge(question, player) is { } isAllowed)
+            return isAllowed;
         QuestionSubject subject = question.Subject;
         if (question.Action >= DecisionActions.Scp049Attack)
             return JudgeAbility(question, player);
