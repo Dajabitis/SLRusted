@@ -65,9 +65,20 @@ class ReleaseNotes(unittest.TestCase):
         self.git("tag", "0.1.0")
         self.commit("Fix doors", OLD)
         text = self.notes("nightly")
-        self.assertIn("## Changes since 0.1.0\n\n- Fix doors\n", text)
+        head = self.git("rev-parse", "HEAD")
+        link = f"[{head[:8]}](https://github.com/Dajabitis/SLRusted/commit/{head})"
+        self.assertIn(f"## Changes since 0.1.0\n\n- Fix doors \\[{link}\\]\n", text)
         self.assertNotIn("- Start", text)
         self.assertIn(self.git("rev-parse", "HEAD"), text)
+
+    def test_nightly_links_to_the_commits_it_leaves_out(self):
+        self.git("tag", "0.1.0")
+        for number in range(32):
+            self.commit(f"Change {number}", OLD)
+        text = self.notes("nightly")
+        head = self.git("rev-parse", "HEAD")
+        self.assertIn(f"- [and 2 more](https://github.com/Dajabitis/SLRusted/compare/0.1.0...{head})\n", text)
+        self.assertNotIn("- Change 1 ", text)
 
 
 if __name__ == "__main__":

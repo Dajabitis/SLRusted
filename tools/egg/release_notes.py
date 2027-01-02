@@ -14,10 +14,11 @@ CHANGELOG = Path("CHANGELOG.md")
 VERSION = re.compile(r"\d+\.\d+\.\d+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?")
 UNPUBLISHED = "· unpublished,"
 MOST_COMMITS = 30
-INSTALL = """## Install
+REPOSITORY = "https://github.com/Dajabitis/SLRusted"
+INSTALL = f"""## Install
 
 Import `egg-slrusted.json` in your game panel, or put `slrusted.zip` on your server and press Reinstall.
-See [the guide](https://github.com/Dajabitis/SLRusted/blob/dev/docs/EGG.md).
+See [the guide]({REPOSITORY}/blob/dev/docs/EGG.md).
 
 `slrusted-windows.zip` is only the server program for Windows, without plugins; its README says what it needs.
 
@@ -49,15 +50,22 @@ def new_sections(changelog: str, before: str) -> list[tuple[str, str]]:
     return [section for section in sections(changelog) if key(section) not in known]
 
 
+def link(commit: str) -> str:
+    return f"[{commit[:8]}]({REPOSITORY}/commit/{commit})"
+
+
 def nightly() -> str:
     since = last_release("HEAD")
-    commits = git("log", "--no-merges", "--format=%s", f"{since}..HEAD" if since else "HEAD").splitlines()
+    commits = git("log", "--no-merges", "--format=%H %s", f"{since}..HEAD" if since else "HEAD").splitlines()
+    head = git("rev-parse", "HEAD")
     lines = ["The newest build of `dev`, made by GitHub after every commit. It can have bugs.", "",
-             f"Commit {git('rev-parse', 'HEAD')}", "",
+             f"Commit {link(head)}", "",
              f"## Changes since {since}" if since else "## Newest changes", ""]
-    lines += [f"- {subject}" for subject in commits[:MOST_COMMITS]]
+    for line in commits[:MOST_COMMITS]:
+        commit, _, subject = line.partition(" ")
+        lines.append(f"- {subject} \\[{link(commit)}\\]")
     if since and len(commits) > MOST_COMMITS:
-        lines.append(f"- and {len(commits) - MOST_COMMITS} more")
+        lines.append(f"- [and {len(commits) - MOST_COMMITS} more]({REPOSITORY}/compare/{since}...{head})")
     return "\n".join([*lines, "", INSTALL])
 
 
