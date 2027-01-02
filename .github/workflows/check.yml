@@ -75,6 +75,11 @@ jobs:
           python3 -I tools/egg/test_release_notes.py
       - name: Plugin host and SDK
         run: dotnet build slforge/greenfield/SLForge.Host.Game -c Release --nologo
+      - name: Settings, folders and events of plugins
+        # The other tests of the SDK have been failing since before this workflow.
+        run: |
+          SLFORGE_SETTINGS_ONLY=1 dotnet run -c Release --project slforge/tests/SLForge.SDK.Tests
+          SLFORGE_ACTION_HOOKS_ONLY=1 dotnet run -c Release --no-build --project slforge/tests/SLForge.SDK.Tests
       - name: LabAPI bridge
         run: dotnet build slforge/labapi/SLForge.LabApi -c Release --nologo
       - name: LabAPI bridge leaves nothing in memory

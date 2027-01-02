@@ -78,6 +78,17 @@ jobs:
           mv $FILES ../package
           cd ../package
           for zip in *.zip; do sha256sum "$zip" > "$zip.sha256"; done
+      - name: The packaged server starts
+        if: matrix.system == 'linux'
+        env:
+          NIGHTLY: ${{ inputs.nightly && inputs.commit || '' }}
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          if [ -n "$NIGHTLY" ]; then version="nightly-${NIGHTLY:0:8}"; fi
+          unzip -q package/slrusted.zip slrusted -d "$RUNNER_TEMP/packaged"
+          said="$("$RUNNER_TEMP/packaged/slrusted" --version)"
+          echo "$said"
+          [ "$said" = "slrusted $version ($(git rev-parse HEAD))" ]
       - uses: actions/upload-artifact@v7
         with:
           name: package-${{ matrix.system }}
