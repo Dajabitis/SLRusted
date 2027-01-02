@@ -164,6 +164,13 @@ internal static unsafe partial class Program
                 Console.WriteLine($"PASS: {assertions} action hook assertions");
                 return 0;
             }
+            if (System.Environment.GetEnvironmentVariable("SLFORGE_SETTINGS_ONLY") == "1")
+            {
+                SettingsFileTests();
+                Console.WriteLine($"PASS: {assertions} settings assertions");
+                return 0;
+            }
+            SettingsFileTests();
             ActionHookTests();
             TypedOnlyEventContractTests();
             EventChannelCleanupTests();
@@ -859,7 +866,7 @@ internal static unsafe partial class Program
         var configPlugin = new ConfigPlugin { ConfigurationDirectory = directory };
             configPlugin.OnEnabled();
             Check(configPlugin.EnabledHook && configPlugin.Config.Value == 3, "Plugin<TConfig> loads defaults");
-            Check(File.Exists(Path.Combine(directory, "settings.json")), "Plugin<TConfig> creates settings file");
+            Check(File.Exists(Path.Combine(directory, "settings.jsonc")), "Plugin<TConfig> creates settings file");
             configPlugin.Config.Value = 9;
             configPlugin.SaveConfig();
             var reloaded = new ConfigPlugin { ConfigurationDirectory = directory };

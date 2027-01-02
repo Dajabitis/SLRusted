@@ -3,7 +3,7 @@ using SLForge.SDK.Plugin;
 
 namespace SLForge.Lab.Welcome;
 
-/// <summary>Typed configuration, loaded from settings.json by Plugin&lt;TConfig&gt;.</summary>
+/// <summary>Typed configuration, loaded from settings.jsonc by Plugin&lt;TConfig&gt;.</summary>
 public sealed class WelcomeConfig
 {
     public string Message { get; set; } = "Welcome to the SLForge lab, {name}.";

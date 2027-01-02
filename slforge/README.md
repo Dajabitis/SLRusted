@@ -70,8 +70,8 @@ a server restart.
    gameplay cleanup callback.
 
 [HelloPlugin.cs](examples/HelloPlugin/HelloPlugin.cs) derives from `Plugin<HelloConfig>`.
-The host loads `settings.json` before `OnPluginEnabled`. For this layout the file is
-`<AppData>/SLForge/configs/<port>/HelloPlugin/settings.json`. Defaults are written
+The host loads `settings.jsonc` before `OnPluginEnabled`. For this layout the file is
+`<AppData>/SLForge/configs/<port>/HelloPlugin/settings.jsonc`. Defaults are written
 on first use. Edit `WelcomeText` or `GiveMedkitOnJoin` and reload. Invalid settings
 log an error and use defaults; `SaveConfig()` explicitly persists the current values.
 

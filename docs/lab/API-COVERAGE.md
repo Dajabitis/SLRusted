@@ -9,7 +9,7 @@ The acceptance evidence is the Lead-authorized run recorded in
 | Area | Public API used | Lab location |
 | --- | --- | --- |
 | Plugin lifecycle | `Plugin<TConfig>` → `OnPluginEnabled` / `OnPluginDisabled`; plain `Plugin` → `OnEnabled` / `OnDisabled`; `LifetimeToken` | all plugins; especially `LifecycleStress`, `FaultInjection` |
-| Config | typed `Config`, `SaveConfig()`, auto-created `settings.json` | `WelcomePlugin`, `AdminTools`, `CustomItems`, `DamageController`, `RoundManager`, `CustomRoles`, `WorldController`, `LifecycleStress`, `FaultInjection` |
+| Config | typed `Config`, `SaveConfig()`, auto-created `settings.jsonc` | `WelcomePlugin`, `AdminTools`, `CustomItems`, `DamageController`, `RoundManager`, `CustomRoles`, `WorldController`, `LifecycleStress`, `FaultInjection` |
 | Commands | `Commands.RegisterPublic`, `RegisterAdmin(..., AdminPermission)`, `TryPostToOwner`; `PluginCommandContext.Name/Args/SenderKind` | all plugins; console-safe commands query players explicitly |
 | Messages | `Player.TrySendBroadcast`, `Server.TryBroadcast` | `WelcomePlugin`, `AdminTools`, `RoundManager`, `CustomRoles`, `FaultInjection` no; Rust participant |
 | Player | `Player.TryGet`, `Player.List`, `IsAlive`, `Nickname`, `TryHeal`, `TrySetRole` | `AdminTools`, `CustomItems`, `CustomRoles` |

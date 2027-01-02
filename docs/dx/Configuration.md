@@ -4,8 +4,8 @@
 > [`Plugin.cs`](../../slforge/SLForge.SDK/Plugin/Plugin.cs). Load/save failure
 > handling and atomic writes are STATIC VERIFIED, not RUNTIME VERIFIED.
 
-Managed plugins use a typed JSON configuration via `Plugin<TConfig>`. The host
-provides a per-plugin configuration directory; `settings.json` lives directly in
+Managed plugins use a typed configuration in JSONC, which is JSON with comments, via `Plugin<TConfig>`. The host
+provides a per-plugin configuration directory; `settings.jsonc` lives directly in
 it and is scoped to the server instance and plugin directory. The host assigns
 the directory at activation; the SDK
 [`Plugin.cs`](../../slforge/SLForge.SDK/Plugin/Plugin.cs) uses
@@ -14,10 +14,12 @@ the directory at activation; the SDK
 ## Typed configuration
 
 ```csharp
+using System.ComponentModel;
 using SLForge.SDK.Plugin;
 
 public sealed class HelloConfig
 {
+    [Description("Said to everybody who joins")]
     public string Greeting { get; set; } = "Hello";
     public int IntervalSeconds { get; set; } = 30;
 }
@@ -36,7 +38,9 @@ public sealed class HelloPlugin : Plugin<HelloConfig>
   `OnPluginEnabled`. Do not override `OnEnabled`.
 - `Config` is a public property holding the loaded instance. It is replaced only
   at activation.
-- The SDK saves and loads with `System.Text.Json` defaults. Property names use
+- A `[Description]` becomes a comment above the property in the file. Comments and a comma after the last
+  property are fine when the file is read.
+- The SDK saves and loads with `System.Text.Json`. Property names use
   the default serializer naming; use the standard `System.Text.Json` attributes
   (for example `[JsonPropertyName]`) if you need different names. There is no
   custom converter pipeline in `Plugin<TConfig>`.
@@ -45,7 +49,8 @@ public sealed class HelloPlugin : Plugin<HelloConfig>
 
 `LoadOrCreateConfig(new TConfig())`:
 
-1. If `settings.json` does not exist, writes the supplied defaults using the
+1. If `settings.jsonc` does not exist but a `settings.json` from before does, takes it
+   over and keeps the old file as `settings.json.old`. If neither exists, writes the supplied defaults using the
    SDK's indented JSON writer. (It does **not** pre-create an empty file.)
 2. Reads and deserializes the file.
 3. If reading or deserialization fails, or the deserialized value is `null`, the
@@ -72,8 +77,9 @@ nullable handling if absence must be detected.
 
 ## Saving
 
-`SaveConfig()` serializes the current `Config` and writes `settings.json`. It is
-explicit — the SDK does not watch the file or auto-save your changes.
+`SaveConfig()` serializes the current `Config` and writes `settings.jsonc`. It is
+explicit — the SDK does not watch the file or auto-save your changes. Comments that
+somebody has added to the file are lost; those from `[Description]` are written again.
 
 - Writing creates the directory if needed and replaces the file via a temporary
   file in the same directory and a rename, so readers see either the old or the
@@ -90,13 +96,13 @@ SaveConfig();
 
 ## Reloading
 
-The host does not hot-reload `settings.json`. To apply an edited file, reload the
+The host does not hot-reload `settings.jsonc`. To apply an edited file, reload the
 plugin (a new generation with a new instance, which reads the file at
 activation). State not persisted by your plugin is lost.
 
 ## Directories
 
-- `ConfigurationDirectory` — where `settings.json` lives. Use this for
+- `ConfigurationDirectory` — where `settings.jsonc` lives. Use this for
   configuration.
 - `DataDirectory` — separate per-plugin data location for your own persisted
   state. Use it rather than deriving paths from the assembly location or the

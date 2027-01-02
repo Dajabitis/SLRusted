@@ -89,7 +89,7 @@
         { "console": "lab-fault-arm-hurting", "expect": "armed again" },
         { "client": "Damage the player with a normally non-lethal hit.", "expect": "damage still applies through DamageController (scale 0.5) after the fault; the staged pipeline remains usable" }
       ],
-      "operatorNote": "To exercise the cancellation branch, edit the plugin's settings.json to CancelAtOrAbove>0 (for example 15), reload lab.damage-controller, then deal a hit at or above that value. The veto must be sticky and must preserve Damage == 0 and Damage == -1 (instant-kill sentinel). The stock lab does not ship a second cancellation-plugin conflict fixture; rollback and order are covered by the SDK contract tests."
+      "operatorNote": "To exercise the cancellation branch, edit the plugin's settings.jsonc to CancelAtOrAbove>0 (for example 15), reload lab.damage-controller, then deal a hit at or above that value. The veto must be sticky and must preserve Damage == 0 and Damage == -1 (instant-kill sentinel). The stock lab does not ship a second cancellation-plugin conflict fixture; rollback and order are covered by the SDK contract tests."
     },
     {
       "id": "LAB-NEXTGEN-01",
@@ -127,7 +127,7 @@
         { "console": "lab-roles-status", "expect": "status includes tracked change count" },
         { "console": "lab-role Guard all", "expect": "queued role change for each currently resolved player; no handle is retained across the queue boundary" }
       ],
-      "operatorNote": "RoleTypeId names come from the public SDK enum; validation uses Enum.TryParse and Enum.IsDefined. CustomRolesConfig.AllowForcedChanges can be set false in settings.json to test the refusal path."
+      "operatorNote": "RoleTypeId names come from the public SDK enum; validation uses Enum.TryParse and Enum.IsDefined. CustomRolesConfig.AllowForcedChanges can be set false in settings.jsonc to test the refusal path."
     },
     {
       "id": "LAB-WORLD-01",

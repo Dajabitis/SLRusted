@@ -14,7 +14,7 @@ not part of the generated output.
 | `damage-modifier` | ready | gameplay | Halving ordinary `BeforeDamage` damage while preserving the instant-kill sentinel. |
 | `player-events` | ready | events | `Joined`, `Died` and `RoleChanged` subscriptions. |
 | `scheduler` | ready | scheduling | `RunOnce`, `RunEvery` and explicit disposal. |
-| `configuration` | ready | configuration | `Plugin<TConfig>`, `settings.json`, `SaveConfig()`. |
+| `configuration` | ready | configuration | `Plugin<TConfig>`, `settings.jsonc`, `SaveConfig()`. |
 | `custom-items` | ready | content | Custom item registration, queued grant and `OnUsed`. |
 | `plugin-services` | ready | services | `SLForgeModule` service registration and consumption shape. |
 | `custom-roles` | **proposed** | proposed | **PROPOSED only.** Real role-change observation; no custom-role registration API exists. |

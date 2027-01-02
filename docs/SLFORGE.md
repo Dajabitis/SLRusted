@@ -23,7 +23,7 @@ ABI 22: [раздельные замеры Rust, C# и полного моста
 **Как перенести обычный плагин.** В EXILED и LabAPI вы подписывались на статические
 `Joined` и `Hurting`. В SLForge подписки принадлежат конкретному экземпляру
 плагина. Сохранять `IDisposable` нужно только для досрочной отписки. В
-`Plugin<TConfig>` используйте `OnPluginEnabled` после загрузки `settings.json`.
+`Plugin<TConfig>` используйте `OnPluginEnabled` после загрузки `settings.jsonc`.
 Типизированный `Config` живёт до следующей активации. Если конфигурация не читается,
 загрузчик пишет ошибку и берёт значения по умолчанию. `SaveConfig()` сохраняет изменения явно.
 
@@ -935,7 +935,7 @@ Default scans plugins/global and plugins/<port>; optional `plugins` override rep
 }
 ```
 
-Plugin derives `SLForge.SDK.Plugin.Plugin`, `Plugin<TConfig>` (typed settings.json loaded before `OnPluginEnabled`, `SaveConfig()`), or `SLForgeModule`; lifecycle `OnEnabled/OnDisabled`. Scope exposes `ConfigurationDirectory`, `DataDirectory`, `LoadOrCreateConfig<T>(defaults)` stores settings.json first use. Current console: `slforge list`, `slforge load <directory>`, `slforge reload <id>`, `slforge unload <id>`, `slforge costs`, plus internal `slforge drain` (also auto-drained from the main loop); name and subcommand are ASCII-case-insensitive. Load accepts a direct child folder name, not arbitrary path. All lifecycle operations on owner thread, rejected during callback; managed exception logged, no safe forced abort. Existing GameApp native/managed services use typed contract proxies, `IServiceAccess`; examples Weather and Counter. No automatic external DLL downloads.
+Plugin derives `SLForge.SDK.Plugin.Plugin`, `Plugin<TConfig>` (typed settings.jsonc loaded before `OnPluginEnabled`, `SaveConfig()`), or `SLForgeModule`; lifecycle `OnEnabled/OnDisabled`. Scope exposes `ConfigurationDirectory`, `DataDirectory`, `LoadOrCreateConfig<T>(defaults)` stores settings.jsonc first use. Current console: `slforge list`, `slforge load <directory>`, `slforge reload <id>`, `slforge unload <id>`, `slforge costs`, plus internal `slforge drain` (also auto-drained from the main loop); name and subcommand are ASCII-case-insensitive. Load accepts a direct child folder name, not arbitrary path. All lifecycle operations on owner thread, rejected during callback; managed exception logged, no safe forced abort. Existing GameApp native/managed services use typed contract proxies, `IServiceAccess`; examples Weather and Counter. No automatic external DLL downloads.
 
 ### Проверка публичного SDK
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## Comments in the settings of SLForge plugins · unpublished, 2027-01-02
+
+- The settings of SLForge plugins are in `settings.jsonc` now, which is JSON with comments. What the plugin's author writes in `[Description]` stands above each option.
+- An older `settings.json` is taken over by itself and stays as `settings.json.old`.
+
 ## The data folder knows its version · unpublished, 2027-01-02
 
 - `data` has a version now. When an update needs more from the game, the server says so in one line at start, and **Reinstall** makes `data` anew by itself. Deleting the folder first is not needed any more.

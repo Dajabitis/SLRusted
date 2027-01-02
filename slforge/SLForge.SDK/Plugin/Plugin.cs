@@ -1,5 +1,4 @@
 using System.Reflection;
-using System.Text.Json;
 
 namespace SLForge.SDK.Plugin;
 
@@ -172,39 +171,17 @@ public abstract partial class Plugin
 
     internal void Defer(Action action) => OwnerWork.Post(action);
 
-    /// <summary>Reads settings.json, writing the supplied defaults only on first use.</summary>
-    protected T LoadOrCreateConfig<T>(T defaults) where T : class
-    {
-        var directory = ConfigurationDirectory
-            ?? throw new InvalidOperationException("This host did not provide a configuration directory");
-        var file = Path.Combine(directory, "settings.json");
-        if (!File.Exists(file))
-            WriteSettingsFile(file, defaults);
-        return JsonSerializer.Deserialize<T>(File.ReadAllText(file))
-            ?? throw new InvalidDataException($"Invalid plugin settings: {file}");
-    }
+    /// <summary>Reads settings.jsonc, writing the supplied defaults only on first use. A
+    /// <see cref="System.ComponentModel.DescriptionAttribute"/> on a property becomes a comment above it. An older
+    /// settings.json is taken over and stays as settings.json.old.</summary>
+    protected T LoadOrCreateConfig<T>(T defaults) where T : class => SettingsFile.LoadOrCreate(SettingsDirectory, defaults);
 
-    /// <summary>Writes the given value as settings.json in the configuration folder.</summary>
-    protected void SaveConfigFile<T>(T value) where T : class
-    {
-        var directory = ConfigurationDirectory
-            ?? throw new InvalidOperationException("This host did not provide a configuration directory");
-        WriteSettingsFile(Path.Combine(directory, "settings.json"), value);
-    }
+    /// <summary>Writes the given value as settings.jsonc in the configuration folder. Comments that somebody has added
+    /// to the file are lost.</summary>
+    protected void SaveConfigFile<T>(T value) where T : class => SettingsFile.Write(SettingsDirectory, value);
 
-    static void WriteSettingsFile(string file, object value)
-    {
-        var directory = Path.GetDirectoryName(file)!;
-        Directory.CreateDirectory(directory);
-        var temporary = Path.Combine(directory, $".settings-{Guid.NewGuid():N}.tmp");
-        try
-        {
-            using (var stream = new FileStream(temporary, FileMode.CreateNew))
-                JsonSerializer.Serialize(stream, value, new JsonSerializerOptions { WriteIndented = true });
-            File.Move(temporary, file, overwrite: true);
-        }
-        finally { File.Delete(temporary); }
-    }
+    private string SettingsDirectory => ConfigurationDirectory
+        ?? throw new InvalidOperationException("This host did not provide a configuration directory");
 
     internal OwnerQueue OwnerWork { get; } = new();
 
@@ -305,8 +282,8 @@ public abstract partial class Plugin
 }
 
 /// <summary>
-/// Plugin with a typed JSON configuration. The host loads <see cref="Config"/> from
-/// settings.json (creating defaults on first use) before <see cref="OnPluginEnabled"/>
+/// Plugin with a typed configuration in JSON with comments. The host loads <see cref="Config"/> from
+/// settings.jsonc (creating defaults on first use) before <see cref="OnPluginEnabled"/>
 /// runs; a missing configuration directory silently falls back to defaults, while an
 /// unreadable file or read/write/deserialization failure falls back to defaults with a
 /// logged error.
@@ -336,7 +313,7 @@ public abstract class Plugin<TConfig> : Plugin where TConfig : class, new()
         }
     }
 
-    /// <summary>Writes the current <see cref="Config"/> to settings.json.</summary>
+    /// <summary>Writes the current <see cref="Config"/> to settings.jsonc.</summary>
     public void SaveConfig() => SaveConfigFile(Config);
 }
 

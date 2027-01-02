@@ -17,7 +17,7 @@ pre-commit veto the SLForge event surface does not offer.
 | EXILED concept (orientation) | SLForge target | Notes |
 |---|---|---|
 | `[Plugin]`-style metadata / plugin class | `plugin.json` (API 2) + `Plugin` or `Plugin<TConfig>` | Entry type, assembly and ID live in the manifest. See [Packaging](Packaging.md). |
-| `Config` (YAML) | `Plugin<TConfig>.Config` (`settings.json`) | Manual conversion YAML → JSON. Defaults for omitted members come from property initializers (explicit JSON `null` overwrites); comments are lost. |
+| `Config` (YAML) | `Plugin<TConfig>.Config` (`settings.jsonc`) | Manual conversion YAML → JSON. Defaults for omitted members come from property initializers (explicit JSON `null` overwrites); comments are lost. |
 | Static event handlers (`Exiled.Events.Handlers.*`) | Instance `Events.Player/Server/Inventory/Firearm/Facility/Scp/Communication/Effect.*` | Register in `OnEnabled`/`OnPluginEnabled`; do not use a static event. Subscriptions die with the generation. |
 | Handler `priority` / event priorities | `priority` argument on each subscription | Higher first; ties keep registration order. |
 | `IsAllowed = false` / cancel | `Cancel()` / `IsAllowed = false` on pre-events | Staged and sticky per plugin; a later handler cannot un-cancel. |

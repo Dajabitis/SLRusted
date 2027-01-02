@@ -21,7 +21,7 @@ the Greenfield SLForge host (`SLForge.SDK` 2.0.0, package API version 2).
 | [Commands](Commands.md) | Command registration, permissions, sender context and queued versus immediate handlers. |
 | [Scheduling](Scheduling.md) | Owner-queue work with `RunOnce`, `RunEvery`, `TryPostToOwner` and `RunOnServerAsync`. |
 | [Thread Safety](Thread-Safety.md) | The owner-thread contract, deferred work, cancellation and safe shutdown. |
-| [Configuration](Configuration.md) | `Plugin<TConfig>`, `settings.json`, defaults, load failures and explicit saving. |
+| [Configuration](Configuration.md) | `Plugin<TConfig>`, `settings.jsonc`, defaults, load failures and explicit saving. |
 | [Packaging](Packaging.md) | API 2 manifest, install layout, dependencies, shared assemblies and `.sfpkg` distribution. |
 | [Migration from EXILED](Migration-EXILED.md) | Concept mapping, porting steps and gaps when moving an EXILED plugin. |
 | [Migration from LabAPI](Migration-LabAPI.md) | The same for a LabAPI plugin. |
@@ -57,7 +57,7 @@ run; `--strict` exits with code `3` on input problems.
 - **Callbacks.** Event handlers, commands and scheduled work use the plugin
   instance/generation API (`Events`, `Commands`, `RunOnce`, `RunEvery`) and run
   on the server owner thread. Do not block that thread.
-- **Configuration.** `Plugin<TConfig>` loads a typed `settings.json` from this
+- **Configuration.** `Plugin<TConfig>` loads a typed `settings.jsonc` from this
   plugin's scoped configuration directory before `OnPluginEnabled`; changes are
   written only by an explicit save.
 - **Cleanup.** Unload cancels the lifetime and owner queue, and the host clears
